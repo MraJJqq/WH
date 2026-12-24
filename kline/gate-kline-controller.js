@@ -33,7 +33,7 @@ function closedRows(rows,tf,now,symbol=""){
  return rows.filter((row,index)=>{
   const next=rows[index+1];if(next&&next.t<=nowSeconds)return true;
   const closeTime=Number(status?.close_time);
-  if(status?.status==="closed"&&Number.isFinite(closeTime)&&closeTime>row.t&&closeTime<=row.t+TF[tf]+7200)return nowSeconds>=closeTime;
+  if(Number.isFinite(closeTime)&&closeTime>row.t&&closeTime<=row.t+TF[tf]+7200&&(tf==="1D"||status?.status==="closed"))return nowSeconds>=closeTime;
   return row.t+TF[tf]<=nowSeconds;
  });
 }
