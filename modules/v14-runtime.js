@@ -63,6 +63,7 @@ async function fetchGateForexSymbols(){
  const result=await requestGateJSON("https://api.gateio.ws/api/v4/tradfi/symbols",{priority:"latest",seriesKey:"gate-tradfi:market:symbols"});
  const rows=result.rows;
  marketState.clear();for(const row of rows)if(row?.symbol)marketState.set(String(row.symbol),row);
+ controller.updateMarketStatus(rows);
  return rows;
 }
 async function refreshCardQuote(item){
@@ -109,7 +110,7 @@ async function beginTransition(target){
   timeframe=next.timeframe;try{localStorage.setItem(STORAGE,timeframe)}catch{}if(!queuedTarget||queuedTarget.timeframe===timeframe)sendTimeframeState(timeframe);sendLogoTimeframe(timeframe);
   const item=sessionQueue[logoIndex],previousItem=sessionQueue[previousState.symbolIndex];
   let applied=false;
-  try{applied=await controller.select(item.symbol,GATE_CONTRACTS[item.symbol],timeframe);}
+  try{applied=await controller.select(item.symbol,GATE_CONTRACTS[item.symbol],timeframe);sendLogoCandleStart();}
   catch(error){console.warn("[V14] timeframe selection failed",error);}
   if(destroyed||hidden()||run!==transitionRun)return;
   const selected=controllerState();
@@ -213,7 +214,7 @@ async function boot(){
 window.WHKline=Object.freeze({
  select:selectSymbol,setTimeframe:switchTimeframe,
  refresh:()=>controller.resyncLatest(),
- repairSeries:(symbol,tf)=>{const item=GATE_INSTRUMENTS.find(x=>x.symbol===symbol);if(!item||!TIMEFRAMES.includes(tf))return Promise.reject(new TypeError("Unsupported V14 repair target"));return controller.repairSeries(item,tf,{forceHistory:true});},
+ repairSeries:(symbol,tf)=>{const item=GATE_INSTRUMENTS.find(x=>x.symbol===symbol);if(!item||!TIMEFRAMES.includes(tf))return Promise.reject(new TypeError("Unsupported WH Forex repair target"));return controller.repairSeries(item,tf,{forceHistory:true});},
  exportDiagnostics:()=>controller.exportDiagnostics(),
  get state(){return controllerState();},
  get maintenanceState(){return controller.maintenanceState;},
