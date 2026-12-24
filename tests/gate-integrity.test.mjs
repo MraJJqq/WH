@@ -17,11 +17,13 @@ test("Gate TradFi candle objects normalize seconds and OHLC",()=>{
  assert.equal(normalizeGateCandle({t:"1797638400",o:"1.08",h:"1.07",l:"1.09",c:"1.085"}),null);
 });
 test("Gate native Forex periods are 1H, 4H and 1D",()=>{
- const now=Date.UTC(2026,11,24,12,34,56);
+ const now=Date.UTC(2026,11,24,12,34,56),marketOffset=2*3600;
  for(const tf of ["1H","4H","1D"]){
   const step={"1H":3600,"4H":14400,"1D":86400}[tf];
+  const closedStart=Math.floor((now/1000+marketOffset)/step)*step-marketOffset-step;
+  const rows=[{t:closedStart,o:1,h:1.1,l:.9,c:1.05,v:0,q:0}];
   assert.equal((alignGateCandleBoundary(now,tf)/1000)%1,0);
-  assert.equal(expectedGateCandleStart(tf,now)%step,0);
+  assert.equal(expectedGateCandleStart(tf,now,rows),closedStart);
  }
 });
 test("internal weekday gap detector identifies missing native candles",()=>{
@@ -29,8 +31,15 @@ test("internal weekday gap detector identifies missing native candles",()=>{
  assert.deepEqual(findGateCandleGaps(rows,"1H"),[{from:Date.UTC(2026,11,22,9)/1000,to:Date.UTC(2026,11,22,11)/1000,count:3}]);
 });
 test("weekend and Gate holiday closures are excluded from expected Forex gaps",()=>{
- const friday=Date.UTC(2026,11,25,8)/1000,sunday=Date.UTC(2026,11,28,8)/1000;
- assert.deepEqual(findGateCandleGaps([{t:friday,o:1,h:1,l:1,c:1},{t:sunday,o:1,h:1,l:1,c:1}],"1D"),[]);
+ const friday=Date.UTC(2026,11,24,22)/1000,monday=Date.UTC(2026,11,27,22)/1000;
+ assert.deepEqual(findGateCandleGaps([{t:friday,o:1,h:1,l:1,c:1},{t:monday,o:1,h:1,l:1,c:1}],"1D"),[]);
+});
+test("Gate Forex calendar applies weekend and published full-market holidays in Gate time",async()=>{
+ const {isGateForexClosedBar,gateForexMarketDate}=await import("../kline/gate-forex-calendar.js");
+ assert.equal(gateForexMarketDate(Date.UTC(2026,11,24,22)/1000),"2026-12-25");
+ assert.equal(isGateForexClosedBar(Date.UTC(2026,11,24,22)/1000),true);
+ assert.equal(isGateForexClosedBar(Date.UTC(2026,11,23,22)/1000),false);
+ assert.equal(isGateForexClosedBar(Date.UTC(2026,11,26,22)/1000),true);
 });
 test("series integrity does not impose crypto UTC+8 alignment on Gate-native timestamps",()=>{
  const rows=[{t:1797638400,o:1,h:1.1,l:.9,c:1.05,v:0,q:0}];
