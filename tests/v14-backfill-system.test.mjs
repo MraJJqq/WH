@@ -4,12 +4,11 @@ import "fake-indexeddb/auto";
 import { createV14BackfillSystem } from "../kline/v14-backfill-system.js";
 import { GATE_TIMEFRAMES } from "../kline/gate-kline-controller.js";
 
-test("V14 backfill persists completion and rechecks all series after a hidden lifecycle window",async()=>{
- const previousStorage=globalThis.localStorage;
- const values=new Map();
+test("WH backfill persists completion and rechecks both Forex symbols across all native periods",async()=>{
+ const previousStorage=globalThis.localStorage,values=new Map();
  globalThis.localStorage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,String(value))};
  const complete=new Set(),calls=[];
- const instrument={symbol:"BTC",contract:"BTC_USDT",gateContract:"BTC_USDT"};
+ const instrument={symbol:"EURUSD",contract:"EURUSD",gateContract:"EURUSD"};
  const controller={
   async isSeriesComplete(item,tf){return complete.has(tf)},
   async repairSeries(item,tf,options){assert.equal(options.managed,true);calls.push(tf);complete.add(tf);}
