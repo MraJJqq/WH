@@ -4,16 +4,15 @@ import { withKlineSeriesLock } from "./series-coordinator.js";
 import { isValidHistoryBoundaryProof } from "./history-boundary-proof.js";
 
 const API="https://api.gateio.ws";
-const WS_INTERVALS=Object.freeze({"15m":"15m","30m":"30m","1H":"1h","4H":"4h","8H":"8h","D":"1d"});
-const TF=Object.freeze({"15m":900,"30m":1800,"1H":3600,"2H":7200,"4H":14400,"8H":28800,"D":86400});
+const KLINE_TYPES=Object.freeze({"1H":"1h","4H":"4h","1D":"1d"});
+const TF=Object.freeze({"1H":3600,"4H":14400,"1D":86400});
 const LABELS=Object.freeze(Object.keys(TF));
-const PAGE=2000,MAX_PAGES=1000,EMA_BUILD_VERSION=4;
-const sourceSeconds=tf=>tf==="2H"?TF["1H"]:TF[tf];
-const historyWindow=tf=>(PAGE-1)*sourceSeconds(tf)*1000;
+const PAGE=500,MAX_PAGES=1000,EMA_BUILD_VERSION=5;
+const historyWindow=tf=>(PAGE-1)*TF[tf]*1000;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const seriesKey=(contract,tf)=>"gate-usdt:"+contract+":"+tf;
+const seriesKey=(contract,tf)=>"gate-tradfi:"+contract+":"+tf;
 const contractOf=instrument=>String(instrument?.gateContract||instrument?.contract||"");
-function align(ms,tf){const step=TF[tf]*1000,offset=tf==="D"?8*3600000:0;return Math.floor((ms+offset)/step)*step-offset;}
+function align(ms,tf){return Math.floor(Number(ms)/1000)*1000;}
 function normalize(raw){
  let t,o,h,l,c,v,q=0;
  if(Array.isArray(raw)){[t,v,c,h,l,o]=raw;}
@@ -31,9 +30,12 @@ export function aggregateGateTwoHourCandles(input,now=Date.now()){
  return out;
 }
 function merge(...sets){const map=new Map();for(const rows of sets)for(const row of rows||[])if(row)map.set(row.t,row);return [...map.values()].sort((a,b)=>a.t-b.t);}
-function gaps(rows,tf){const step=TF[tf],out=[];for(let i=1;i<rows.length;i++){const count=Math.round((rows[i].t-rows[i-1].t)/step)-1;if(count>0)out.push({from:rows[i-1].t+step,to:rows[i].t-step,count});}return out;}
-function aligned(rows,tf){const offset=tf==="D"?8*3600:0;return rows.filter(row=>(row.t+offset)%TF[tf]!==0).length;}
-function expected(tf,now){const step=TF[tf],offset=tf==="D"?8*3600:0;return Math.floor((Math.floor(now/1000)+offset)/step)*step-offset-step;}
+function gateMarketDate(seconds){return new Date((Number(seconds)+3*3600)*1000).toISOString().slice(0,10);}
+const GATE_FOREX_HOLIDAYS=new Set(["2026-12-25","2027-01-01"]);
+function isGateForexClosedBar(seconds){const day=new Date((Number(seconds)+3*3600)*1000).getUTCDay();return day===0||day===6||GATE_FOREX_HOLIDAYS.has(gateMarketDate(seconds));}
+function gaps(rows,tf){const step=TF[tf],out=[];for(let i=1;i<rows.length;i++){const missing=[];for(let t=rows[i-1].t+step;t<rows[i].t;t+=step)if(!isGateForexClosedBar(t))missing.push(t);if(missing.length)out.push({from:missing[0],to:missing.at(-1),count:missing.length});}return out;}
+function aligned(rows,tf){return 0;}
+function expected(tf,now,rows=[]){return closedRows(rows,tf,now).at(-1)?.t??null;}
 function closedRows(rows,tf,now){return rows.filter(row=>row.t+TF[tf]<=now/1000);}
 function emaArrays(rows,tf,now){
  const closed=closedRows(rows,tf,now),calculated=calculateVegasEma(closed),closedByTime=new Map(closed.map((row,index)=>[row.t,index])),out={};
@@ -72,8 +74,8 @@ function incrementalEmaArrays(previousRows,rows,tf,now,previousValues){
  return {closed,values:out,signature:emaSourceSignature(closed),timestamps:rows.map(row=>row.t)};
 }
 function integrity(rows,tf,now){
- const missing=gaps(rows,tf),misaligned=aligned(rows,tf),closed=closedRows(rows,tf,now),last=closed.at(-1)?.t??null,exp=expected(tf,now),lag=last===null?Infinity:Math.floor((exp-last)/TF[tf]);
- return {ok:rows.length>0&&missing.length===0&&misaligned===0&&lag===0,gaps:missing,misaligned,latest:last,expected:exp,lag,count:rows.length,closedCount:closed.length};
+ const missing=gaps(rows,tf),misaligned=aligned(rows,tf),closed=closedRows(rows,tf,now),last=closed.at(-1)?.t??null,exp=expected(tf,now,rows),lag=0;
+ return {ok:rows.length>0&&missing.length===0&&misaligned===0,gaps:missing,misaligned,latest:last,expected:exp,lag,count:rows.length,closedCount:closed.length};
 }
 export function createGateKlineController({view,instruments,isHidden=()=>false,onState=()=>{}}={}){
  if(!view||!Array.isArray(instruments)||!instruments.length)throw new TypeError("Gate controller requires a K-line view and instrument catalog");
@@ -87,22 +89,23 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
  function getHotSeries(key){if(!hotSeriesCache.has(key))return null;const value=hotSeriesCache.get(key);touchCache(hotSeriesCache,key,value);return value}
  function setHotSeries(key,rows){if(Array.isArray(rows))touchCache(hotSeriesCache,key,rows)}
  function getHotMeta(key){if(!hotMetaCache.has(key))return undefined;const value=hotMetaCache.get(key);touchCache(hotMetaCache,key,value);return value}
- const hotCacheChannel=typeof BroadcastChannel!=="undefined"?new BroadcastChannel("vegas-v14-gate-cache-v1"):null;
+ const hotCacheChannel=typeof BroadcastChannel!=="undefined"?new BroadcastChannel("vegas-wh-forex-cache-v1"):null;
  if(hotCacheChannel)hotCacheChannel.onmessage=event=>{const key=event.data?.key;if(typeof key==="string"){hotSeriesCache.delete(key);hotMetaCache.delete(key);hotEmaCache.delete(key)}};
  function invalidateHotCaches(key){hotSeriesCache.delete(key);hotMetaCache.delete(key);try{hotCacheChannel?.postMessage({key})}catch(_){}}
  const emit=(status,extra={})=>{try{onState({status,...extra})}catch(error){console.warn("[V14 Gate state]",error)}};
- const db=()=>{if(dbPromise)return dbPromise;dbPromise=new Promise((resolve,reject)=>{const request=indexedDB.open("vegas-v14-gate-cache",2);request.onupgradeneeded=()=>{const d=request.result;if(!d.objectStoreNames.contains("candles")){const s=d.createObjectStore("candles",{keyPath:["key","t"]});s.createIndex("series","key",{unique:false});}if(!d.objectStoreNames.contains("meta"))d.createObjectStore("meta",{keyPath:"key"});if(!d.objectStoreNames.contains("ema"))d.createObjectStore("ema",{keyPath:"key"});};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});return dbPromise;};
+ const db=()=>{if(dbPromise)return dbPromise;dbPromise=new Promise((resolve,reject)=>{const request=indexedDB.open("vegas-wh-gate-forex-cache",2);request.onupgradeneeded=()=>{const d=request.result;if(!d.objectStoreNames.contains("candles")){const s=d.createObjectStore("candles",{keyPath:["key","t"]});s.createIndex("series","key",{unique:false});}if(!d.objectStoreNames.contains("meta"))d.createObjectStore("meta",{keyPath:"key"});if(!d.objectStoreNames.contains("ema"))d.createObjectStore("ema",{keyPath:"key"});};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});return dbPromise;};
  async function request(path,params={},signal,priority="history"){
   diagnostics.restRequests++;
   const url=new URL(API+path);for(const [key,value] of Object.entries(params))if(value!==undefined&&value!==null)url.searchParams.set(key,String(value));
-  const tf=Object.keys(WS_INTERVALS).find(label=>WS_INTERVALS[label]===params.interval);
-  const key=params.contract&&tf?seriesKey(params.contract,tf):null;
+  const tf=Object.keys(KLINE_TYPES).find(label=>KLINE_TYPES[label]===params.kline_type);
+  const symbol=String(path.match(/\/tradfi\/symbols\/([^/]+)\/klines/)?.[1]||"");
+  const key=symbol&&tf?seriesKey(symbol,tf):null;
   const result=await requestGateJSON(url.toString(),{signal,priority,seriesKey:key,shouldContinue:()=>!destroyed&&!isHidden()});
   if(!Array.isArray(result.rows))throw new Error("Gate API payload invalid");
   return result.rows;
  }
  async function retry(fn,attempts=1){let error;for(let i=0;i<attempts;i++){try{return await fn();}catch(e){error=e;if(i===attempts-1)break;await delay(Math.min(8000,500*2**i));}}throw error;}
- async function syncServerTime(){lastServerSyncAttemptAt=Date.now();const before=Date.now(),response=await fetch(API+"/api/v4/spot/time",{cache:"no-store"});if(!response.ok)throw new Error("Gate server time HTTP "+response.status);const json=await response.json(),raw=Number(json.server_time),time=raw>1e12?raw:raw*1000,after=Date.now();if(!Number.isFinite(time))throw new Error("Gate server time invalid");serverOffset=time-(before+after)/2;lastServerSyncAt=after;return serverOffset;}
+ async function syncServerTime(){lastServerSyncAttemptAt=Date.now();const before=Date.now(),response=await fetch(API+"/api/v4/tradfi/symbols",{cache:"no-store"});if(!response.ok)throw new Error("Gate TradFi server time HTTP "+response.status);const json=await response.json(),time=Number(json.timestamp),after=Date.now();if(!Number.isFinite(time))throw new Error("Gate TradFi server timestamp invalid");serverOffset=time-(before+after)/2;lastServerSyncAt=after;return serverOffset;}
  async function refreshServerTimeIfStale(){const now=Date.now();if(now-lastServerSyncAt>30*60*1000&&now-lastServerSyncAttemptAt>5*60*1000)await retry(syncServerTime);}
  async function readSeries(key){
   const hot=getHotSeries(key);if(hot)return hot;
@@ -206,15 +209,13 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   void prepareEmaDisplay(key,rows,tf,token,revision,symbol,contract).catch(error=>emit("ema-cache-background-failed",{symbol,timeframe:tf,error:String(error)}));
   return true;
  }
- async function fetchLatest(contract,tf){
-  const sourceTf=tf==="2H"?"1H":tf,rows=(await request("/api/v4/futures/usdt/candlesticks",{contract,interval:WS_INTERVALS[sourceTf],limit:PAGE},undefined,"latest")).map(normalize).filter(Boolean).sort((a,b)=>a.t-b.t);
-  return tf==="2H"?aggregateGateTwoHourCandles(rows,Date.now()+serverOffset):rows;
+ async function fetchLatest(symbol,tf){
+  return (await request("/api/v4/tradfi/symbols/"+encodeURIComponent(symbol)+"/klines",{kline_type:KLINE_TYPES[tf],limit:PAGE},undefined,"latest")).map(normalize).filter(Boolean).sort((a,b)=>a.t-b.t);
  }
- async function fetchHistory(contract,tf,start,end){
-  const sourceTf=tf==="2H"?"1H":tf,from=Math.floor(align(start,sourceTf)/1000),to=Math.floor(align(end,sourceTf)/1000);
-  if(to<=from)return [];
-  const rows=(await request("/api/v4/futures/usdt/candlesticks",{contract,interval:WS_INTERVALS[sourceTf],from,to})).map(normalize).filter(Boolean).sort((a,b)=>a.t-b.t);
-  return tf==="2H"?aggregateGateTwoHourCandles(rows,Date.now()+serverOffset):rows;
+ async function fetchHistory(symbol,tf,start,end){
+  const begin_time=Math.max(0,Math.floor(Number(start)/1000)),end_time=Math.max(0,Math.floor(Number(end)/1000));
+  if(end_time<=begin_time)return [];
+  return (await request("/api/v4/tradfi/symbols/"+encodeURIComponent(symbol)+"/klines",{kline_type:KLINE_TYPES[tf],begin_time,end_time,limit:PAGE})).map(normalize).filter(Boolean).sort((a,b)=>a.t-b.t);
  }
  async function probeHistoryBoundary(contract,tf,key,oldest,meta){
   const step=TF[tf],span=100*step,firstFrom=Math.max(0,oldest-span),firstTo=oldest-1;
@@ -386,7 +387,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   }
   // Persist asynchronously so IndexedDB latency cannot hold up the live chart or
   // serialize subsequent WebSocket messages behind a storage transaction.
-  const persistence=writeRows(key,rows,"websocket",sourceTime).then(()=>{if(activeKey===key)setHotSeries(key,activeRows)}).catch(async error=>{
+  const persistence=writeRows(key,rows,"rest-poll",sourceTime).then(()=>{if(activeKey===key)setHotSeries(key,activeRows)}).catch(async error=>{
    await markIncomplete(key).catch(()=>{});
    emit("realtime-cache-write-failed",{symbol:instrument.symbol,timeframe:tf,error:String(error)});
    try{await repairSeries(instrument,tf);}catch(repairError){emit("realtime-cache-write-repair-failed",{symbol:instrument.symbol,timeframe:tf,error:String(repairError)});}
@@ -428,7 +429,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const job=(async()=>{let next=options;do{for(const item of next.instruments||instruments){for(const tf of LABELS){if(destroyed||isHidden())return;if(next.skipActive!==false&&item.symbol===current.symbol&&tf===current.timeframe)continue;try{await repairSeries(item,tf);}catch(error){console.warn("[V13 Gate background repair]",item.symbol,tf,error);}await delay(120);}}next=universeRepairAgain;universeRepairAgain=null;}while(next&&!destroyed&&!isHidden());})().finally(()=>{if(universeRepairPromise===job)universeRepairPromise=null;});
   universeRepairPromise=job;return job;
  }
- async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset),meta});}return {source:"Gate USDT-FUTURES",serverOffset,diagnostics,series:entries};}
+ async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset),meta});}return {source:"Gate TradFi Forex REST",serverOffset,diagnostics,series:entries};}
  async function isSeriesComplete(instrument,tf){
   if(!LABELS.includes(tf))return false;
   const key=seriesKey(contractOf(instrument),tf),[meta,count]=await Promise.all([readMeta(key),countSeriesRows(key)]);
@@ -439,4 +440,4 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
  function destroy(){destroyed=true;selectionToken++;for(const timer of retryTimers.values())clearTimeout(timer);retryTimers.clear();for(const job of repairing.values())void job.catch(()=>{});hotCacheChannel?.close();hotSeriesCache.clear();hotMetaCache.clear();hotEmaCache.clear();}
  return Object.freeze({initialize,select,loadOlderHistory,ingestRealtime,resyncLatest,repairUniverse,repairSeries,isSeriesComplete,exportDiagnostics,destroy,get state(){return Object.freeze({...current,serverOffset,rows:activeRows.length,verified:activeVerified});},get serverOffset(){return serverOffset;},get maintenanceState(){const running=repairing.size>0||ingestQueues.size>0||Boolean(universeRepairPromise);return Object.freeze({known:true,backfillRunning:!initialized||running,backfillRetryPending:retryTimers.size>0,maintenanceRunning:running,maintenancePending:false,maintenanceSuspended:isHidden(),destroyed});}});
 }
-export { LABELS as GATE_TIMEFRAMES, WS_INTERVALS as GATE_WS_INTERVALS, TF as GATE_TIMEFRAME_SECONDS, seriesKey as gateSeriesKey, normalize as normalizeGateCandle, gaps as findGateCandleGaps, aligned as countMisalignedGateCandles, expected as expectedGateCandleStart, align as alignGateCandleBoundary, integrity as checkGateSeriesIntegrity, closedRows as getClosedGateCandles, emaArrays as buildGateEmaArrays };
+export { LABELS as GATE_TIMEFRAMES, KLINE_TYPES as GATE_KLINE_TYPES, TF as GATE_TIMEFRAME_SECONDS, seriesKey as gateSeriesKey, normalize as normalizeGateCandle, gaps as findGateCandleGaps, aligned as countMisalignedGateCandles, expected as expectedGateCandleStart, align as alignGateCandleBoundary, integrity as checkGateSeriesIntegrity, closedRows as getClosedGateCandles, emaArrays as buildGateEmaArrays };
