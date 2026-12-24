@@ -1,5 +1,11 @@
-# WH — Gate Forex
+# VEGAS V14 · Gate
 
-Initial repository seed. The V14 system baseline will be copied here before Gate Forex-specific adaptation.
+V14 is a standalone Gate-based application. Its presentation and interaction modules retain proven implementations; the market adapter and native candle periods are Gate-specific.
 
-Source baseline: `MraJJqq/V14` @ `17791fd2e6b8a2abb433be7f3802c2f6ef1ff23d`.
+- Instruments: BTC, HYPE, XAU, CL, SKHYNIX, MU, OPENAI, MSFT, GOOGL, SPCX, NVDA.
+- Native periods: 15m, 30m, 1H, 4H, 8H.
+- Presentation and interaction: established K-line/EMA view, drawing tools, logo, rolling cards, page lifecycle, symbol rotation and timeframe transitions.
+- Market adapter: Gate USDT perpetual futures REST + WebSocket.
+- Data lifecycle: cache-first rendering, IndexedDB persistence, independent background history repair, real-time candle ingestion, and non-blocking EMA preparation.
+
+Run validation with `npm test`.
