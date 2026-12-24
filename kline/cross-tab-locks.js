@@ -1,4 +1,4 @@
-const LOCK_DB = "vegas-v14-coordination-locks";
+const LOCK_DB = "vegas-wh-forex-coordination-locks";
 const LOCK_DB_VERSION = 1;
 const LOCK_STORE = "locks";
 const LEASE_MS = 90000;
@@ -53,7 +53,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export function createLeaseLockRunner({
   acquireLease, renewLease, releaseLease,
-  createOwner = () => globalThis.crypto?.randomUUID?.() || ("v14-lock-" + Date.now() + "-" + Math.random().toString(36).slice(2)),
+  createOwner = () => globalThis.crypto?.randomUUID?.() || ("wh-forex-lock-" + Date.now() + "-" + Math.random().toString(36).slice(2)),
   leaseMs = LEASE_MS, renewMs = RENEW_MS, waitMs = 100,
   setIntervalFn = setInterval, clearIntervalFn = clearInterval
 }) {
