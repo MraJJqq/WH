@@ -56,7 +56,7 @@ function incrementalEmaArrays(previousRows,rows,tf,now,previousValues,symbol="")
  const priorIndex=previousRows.length-2,out={};
  for(const def of EMA_DEFS){
   const source=previousValues[String(def.period)];
-  if(!Array.isArray(source)||source.length!==previousRows.length)return emaArrays(rows,tf,now);
+  if(!Array.isArray(source)||source.length!==previousRows.length)return emaArrays(rows,tf,now,symbol);
   const values=source.slice();values.length=rows.length;
   let value=null;
   if(closed.length>=def.period){
