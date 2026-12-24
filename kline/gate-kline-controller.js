@@ -355,7 +355,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   if(token===selectionToken&&current.symbol===item.symbol&&current.contract===contractOf(item)&&current.timeframe===tf){
    await applyView(rows,meta,proofValid&&check.ok,token,item.symbol,contractOf(item),tf);
   }
-  const needsRepair=!check.ok||!proofValid;
+  const needsRepair=!check.ok;
   if(needsRepair)emit("latest-resync-repair-needed",{symbol:item.symbol,timeframe:tf,gaps:check.gaps.length,misaligned:check.misaligned,latest:check.latest,expected:check.expected,historyProof:proofValid});
   return {symbol:item.symbol,timeframe:tf,needsRepair,count:rows.length};
  }
