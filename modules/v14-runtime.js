@@ -20,7 +20,8 @@ try{const saved=localStorage.getItem(STORAGE);if(TIMEFRAMES.includes(saved))time
 const hidden=()=>pageLifecycle?pageLifecycle.isSuspended():document.hidden;
 function sendLogoSymbol(index=logoIndex){const item=sessionQueue[index];if(item)logoFrame?.contentWindow?.postMessage({type:"VEGAS_LOGO_SET_SYMBOL",symbol:item.symbol},location.origin);}
 function sendLogoTimeframe(value=timeframe){logoFrame?.contentWindow?.postMessage({type:"VEGAS_LOGO_SET_TIMEFRAME",timeframe:value},location.origin);}
-function sendLogoState(index=logoIndex,value=timeframe){sendLogoSymbol(index);sendLogoTimeframe(value);}
+function sendLogoCandleStart(){const timestamp=controllerState().latestTimestamp;if(Number.isFinite(timestamp))logoFrame?.contentWindow?.postMessage({type:"VEGAS_LOGO_SET_CANDLE_START",timestamp},location.origin);}
+function sendLogoState(index=logoIndex,value=timeframe){sendLogoSymbol(index);sendLogoTimeframe(value);sendLogoCandleStart();}
 function sendTimeframeState(value=timeframe){timeframeFrame?.contentWindow?.postMessage({type:"VEGAS_TIMEFRAME_SET",timeframe:value},location.origin);}
 function setInteractionLock(source,active){
  if(destroyed)return;
@@ -49,7 +50,7 @@ controller=createGateKlineController({view,instruments:GATE_INSTRUMENTS,isHidden
 function selectSymbol(symbol){
  const item=activeUniverse.find(x=>x.symbol===symbol),contract=GATE_CONTRACTS[symbol];
  if(!item||!contract)return Promise.resolve(false);
- drawingTools.setSymbol(symbol);return controller.select(symbol,contract,timeframe);
+ drawingTools.setSymbol(symbol);return controller.select(symbol,contract,timeframe).then(result=>{sendLogoCandleStart();return result;});
 }
 function publishCardQuote(symbol,row){
  const quote=normalizeGateCardTicker({...row,symbol}),item=INSTRUMENTS.find(value=>value.symbol===symbol);
@@ -86,7 +87,7 @@ async function pollForexMarket(){
   if(missing.length)throw new Error("Gate TradFi symbols unavailable: "+missing.map(x=>x.symbol).join(","));
   await refreshAllCardQuotes();
   const state=marketState.get(controllerState().symbol);
-  if(controllerReady&&state?.status==="open")await controller.resyncLatest();
+  if(controllerReady&&state?.status==="open"){await controller.resyncLatest();sendLogoCandleStart();}
   if(state)console.info("[WH market]",state.symbol,state.status,{openTime:state.open_time,closeTime:state.close_time,nextOpenTime:state.next_open_time});
  }catch(error){console.warn("[WH Gate REST poll]",String(error));}
  finally{
@@ -146,7 +147,7 @@ async function beginTransition(target){
   if(timeframeChanged){timeframe=next.timeframe;try{localStorage.setItem(STORAGE,timeframe)}catch{}if(!queuedTarget||queuedTarget.timeframe===timeframe)sendTimeframeState(timeframe);sendLogoTimeframe(timeframe);}
   const item=sessionQueue[logoIndex];
   if(symbolChanged)drawingTools.setSymbol(item.symbol);
-  let selected=false;try{selected=await controller.select(item.symbol,GATE_CONTRACTS[item.symbol],timeframe);}catch(error){console.warn("[V14] selection failed",error);}
+  let selected=false;try{selected=await controller.select(item.symbol,GATE_CONTRACTS[item.symbol],timeframe);sendLogoCandleStart();}catch(error){console.warn("[WH] selection failed",error);}
   if(destroyed||hidden()||run!==transitionRun)return;
   const state=controllerState(),selectionCommitted=state.symbol===item.symbol&&state.contract===GATE_CONTRACTS[item.symbol]&&state.timeframe===timeframe;
   if(!selectionCommitted){
