@@ -1,4 +1,4 @@
-import { createLifecycleScope } from "../shared/lifecycle.js?v=v14-kline-20261222-01";
+import { createLifecycleScope } from "../shared/lifecycle.js?v=wh-gate-forex-20261224-01";
 const lifecycle=createLifecycleScope();
 const CATALOG=globalThis.V14_INSTRUMENT_CATALOG;
 if(!Array.isArray(CATALOG)||CATALOG.length<1)throw new Error("V14 instrument catalog unavailable");
@@ -49,7 +49,7 @@ function renderCountdown(){
  // Date.now() reads the device's system clock (iPhone when opened on iPhone).
  const now=Date.now();
  if(!current){countdown.hidden=true;return;}
- // Gate native candle periods close on UTC-aligned interval boundaries.
+ // Use the exact latest candle timestamp supplied by Gate; only use UTC fallback before the first candle is available.
  const nextClose=Number.isFinite(candleStartSeconds)&&candleStartSeconds>0?candleStartSeconds*1000+intervalMs:(Math.floor(now/intervalMs)+1)*intervalMs;
  const remainingMinutes=Math.max(0,Math.ceil((nextClose-now)/60000));
  const hours=Math.floor(remainingMinutes/60),minutes=remainingMinutes%60;
