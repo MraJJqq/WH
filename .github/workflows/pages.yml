@@ -1,4 +1,4 @@
-name: Deploy V14 to GitHub Pages
+name: Deploy WH Gate Forex to GitHub Pages
 on:
   push:
     branches: [main]
