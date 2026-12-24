@@ -31,7 +31,7 @@ test("controller uses cache-first display and incremental history edge paginatio
  assert.match(runtime,/onHistoryEdge:\(\)=>\{if\(controllerReady&&controller\)return controller\.loadOlderHistory\(\);\}/);
 });
 test("Forex EMA uses the same closed-candle-only pipeline on native periods",()=>{
- const now=Date.parse("2026-12-24T12:34:56Z"),tf="1H",step=3600,latest=expectedGateCandleStart(tf,now);
+ const now=Date.parse("2026-12-24T12:34:56Z"),tf="1H",step=3600,marketOffset=2*3600,latest=Math.floor((now/1000+marketOffset)/step)*step-marketOffset-step;
  const rows=Array.from({length:700},(_,i)=>{const c=1+i/10000;return {t:latest-(699-i)*step,o:c,h:c+.001,l:c-.001,c,v:0,q:0};});
  rows.push({t:latest+step,o:1.2,h:1.21,l:1.19,c:1.205,v:0,q:0});
  const result=buildGateEmaArrays(rows,tf,now);
