@@ -8,6 +8,7 @@ import { normalizeGateCardTicker } from "../cards/gate-card-ticker.js";
 import { createKlineRotationPause } from "./kline-rotation-pause.js";
 import { createV14BackfillSystem } from "../kline/v14-backfill-system.js";
 import { createV14MaintenanceCoordinator } from "../kline/v14-maintenance-coordinator.js";
+import { requestGateJSON } from "../kline/gate-request-scheduler.js";
 
 const lifecycle=createLifecycleScope();
 const app=document.getElementById("app"),rollingFrame=document.getElementById("rolling-cards-frame"),logoFrame=document.getElementById("logo-frame"),timeframeFrame=document.getElementById("timeframe-frame"),klineHost=document.getElementById("kline-host");
@@ -59,18 +60,15 @@ function publishCardQuote(symbol,row){
  window.updateQuotes([[item.index,quote.last,quote.open]]);return true;
 }
 async function fetchGateForexSymbols(){
- const response=await fetch("https://api.gateio.ws/api/v4/tradfi/symbols",{cache:"no-store",headers:{Accept:"application/json"}});
- if(!response.ok)throw new Error("Gate TradFi symbols HTTP "+response.status);
- const body=await response.json(),rows=body?.data?.list;
- if(!Array.isArray(rows))throw new Error("Gate TradFi symbols payload invalid");
+ const result=await requestGateJSON("https://api.gateio.ws/api/v4/tradfi/symbols",{priority:"latest",seriesKey:"gate-tradfi:market:symbols"});
+ const rows=result.rows;
  marketState.clear();for(const row of rows)if(row?.symbol)marketState.set(String(row.symbol),row);
  return rows;
 }
 async function refreshCardQuote(item){
  if(!item||hidden())return false;
- const response=await fetch("https://api.gateio.ws/api/v4/tradfi/symbols/"+encodeURIComponent(item.symbol)+"/tickers",{cache:"no-store",headers:{Accept:"application/json"}});
- if(!response.ok)throw new Error("Gate TradFi ticker HTTP "+response.status);
- const body=await response.json(),row=body?.data;
+ const result=await requestGateJSON("https://api.gateio.ws/api/v4/tradfi/symbols/"+encodeURIComponent(item.symbol)+"/tickers",{priority:"latest",seriesKey:"gate-tradfi:"+item.symbol+":ticker",responseType:"data"});
+ const row=result.data;
  if(!row||!publishCardQuote(item.symbol,row))throw new Error("Gate TradFi ticker payload invalid: "+item.symbol);
  return true;
 }
