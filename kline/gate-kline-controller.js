@@ -23,17 +23,10 @@ function normalize(raw){
  if(!Number.isSafeInteger(row.t)||row.t<=0||![row.o,row.h,row.l,row.c,row.v,row.q].every(Number.isFinite)||row.o<=0||row.h<Math.max(row.o,row.c,row.l)||row.l>Math.min(row.o,row.c,row.h))return null;
  return row;
 }
-export function aggregateGateTwoHourCandles(input,now=Date.now()){
- const source=merge((Array.isArray(input)?input:[]).map(normalize).filter(Boolean)),groups=new Map(),nowSeconds=Number(now)/1000;
- for(const row of source){const start=Math.floor(row.t/7200)*7200;let group=groups.get(start);if(!group){group={first:null,second:null};groups.set(start,group);}if(row.t===start)group.first=row;else if(row.t===start+3600)group.second=row;}
- const out=[];
- for(const [start,group] of [...groups].sort((a,b)=>a[0]-b[0])){const first=group.first,second=group.second;if(first&&second)out.push({t:start,o:first.o,h:Math.max(first.h,second.h),l:Math.min(first.l,second.l),c:second.c,v:first.v+second.v,q:first.q+second.q});else if(first&&nowSeconds>=start&&nowSeconds<start+7200)out.push({...first,t:start});}
- return out;
-}
 function merge(...sets){const map=new Map();for(const rows of sets)for(const row of rows||[])if(row)map.set(row.t,row);return [...map.values()].sort((a,b)=>a.t-b.t);}
 function gaps(rows,tf){const step=TF[tf],out=[];for(let i=1;i<rows.length;i++){const missing=[];for(let t=rows[i-1].t+step;t<rows[i].t;t+=step)if(!isGateForexClosedBar(t))missing.push(t);if(missing.length)out.push({from:missing[0],to:missing.at(-1),count:missing.length});}return out;}
 function aligned(rows,tf){return 0;}
-function expected(tf,now,rows=[]){return rows.length?closedRows(rows,tf,now).at(-1)?.t??null:null;}
+function expected(tf,now,rows=[]){return rows.length?closedRows(rows,tf,now).at(-1)?.t??null:Math.floor(Math.floor(now/1000)/TF[tf])*TF[tf]-TF[tf];}
 function closedRows(rows,tf,now){return rows.filter(row=>row.t+TF[tf]<=now/1000);}
 function emaArrays(rows,tf,now){
  const closed=closedRows(rows,tf,now),calculated=calculateVegasEma(closed),closedByTime=new Map(closed.map((row,index)=>[row.t,index])),out={};
@@ -78,11 +71,11 @@ function integrity(rows,tf,now){
 export function createGateKlineController({view,instruments,isHidden=()=>false,onState=()=>{}}={}){
  if(!view||!Array.isArray(instruments)||!instruments.length)throw new TypeError("Gate controller requires a K-line view and instrument catalog");
  let dbPromise=null,serverOffset=0,lastServerSyncAt=0,lastServerSyncAttemptAt=0,initialized=false,destroyed=false,selectionToken=0,current={symbol:"",contract:"",timeframe:"4H"},activeRows=[],activeMeta=null,activeVerified=false,activeKey="";
- const repairing=new Map(),lastBySeries=new Map(),emaBuildVersion=new Map(),ingestQueues=new Map(),retryTimers=new Map(),retryAttempts=new Map();
+ const repairing=new Map(),lastBySeries=new Map(),emaBuildVersion=new Map(),retryTimers=new Map(),retryAttempts=new Map();
  const olderHistoryLoads=new Map();
  const hotSeriesCache=new Map(),hotMetaCache=new Map(),HOT_SERIES_LIMIT=8;
  let universeRepairPromise=null,universeRepairAgain=null;
- const diagnostics={restRequests:0,wsCandles:0,repairs:0,repairFailures:0,historyPages:0};
+ const diagnostics={restRequests:0,repairs:0,repairFailures:0,historyPages:0};
  function touchCache(cache,key,value){cache.delete(key);cache.set(key,value);while(cache.size>HOT_SERIES_LIMIT)cache.delete(cache.keys().next().value)}
  function getHotSeries(key){if(!hotSeriesCache.has(key))return null;const value=hotSeriesCache.get(key);touchCache(hotSeriesCache,key,value);return value}
  function setHotSeries(key,rows){if(Array.isArray(rows))touchCache(hotSeriesCache,key,rows)}
@@ -347,62 +340,6 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
    return true;
   }catch(error){if(token===selectionToken){const rows=await readSeries(key).catch(()=>[]);const meta=await readMeta(key).catch(()=>null);const quick=integrity(rows,tf,Date.now()+serverOffset),cachedVerified=Boolean(meta?.historyBoundaryReached&&quick.ok&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:meta.historyBoundaryStatus}));await applyView(rows,meta,cachedVerified,token,symbol,contract,tf);emit("selection-failed",{symbol,timeframe:tf,error:String(error)});}return false;}
  }
- async function ingestRealtimeNow(contract,tf,incoming,streamMeta={}){
-  if(destroyed||!LABELS.includes(tf)||!Array.isArray(incoming)||!incoming.length)return;
-  const instrument=instruments.find(item=>contractOf(item)===contract);if(!instrument)return;
-  const key=seriesKey(contract,tf);let rows=incoming.map(normalize).filter(Boolean).sort((a,b)=>a.t-b.t);if(!rows.length)return;
-  diagnostics.wsCandles+=rows.length;
-  let last=lastBySeries.get(key);
-  if(last===undefined){const cached=await readSeries(key);last=cached.at(-1)?.t??0;lastBySeries.set(key,last);}
-  rows=rows.filter(row=>!last||row.t>=last);if(!rows.length)return;let gap=false;for(const row of rows){if(last&&row.t>last+TF[tf])gap=true;if(row.t>last)last=row.t;}
-  if(tf==="1H"){
-   const sourceRows=merge(await readSeries(seriesKey(contract,"1H")),rows).slice(-8);
-   const derived=aggregateGateTwoHourCandles(sourceRows,Date.now()+serverOffset);
-   if(derived.length)void ingestRealtime(contract,"2H",derived,{...streamMeta,derivedFrom:"1H"}).catch(error=>emit("two-hour-aggregation-failed",{symbol:instrument.symbol,timeframe:"2H",error:String(error)}));
-  }
-  const sourceTime=Number(streamMeta.pushTime)||Date.now()+serverOffset;
-  lastBySeries.set(key,last);
-  const activeToken=selectionToken;
-  if(current.symbol===instrument.symbol&&current.contract===contract&&current.timeframe===tf){
-   const merged=merge(activeRows,rows);
-   if(activeToken===selectionToken&&current.symbol===instrument.symbol&&current.contract===contract&&current.timeframe===tf){
-    const previousRows=activeRows,previousLatest=previousRows.at(-1)?.t??0,latest=merged.at(-1)?.t??0;
-    const candleRolled=latest>previousLatest;
-    const previousEma=candleRolled?getHotEmaForRollover(key,previousRows,tf,Date.now()+serverOffset):null;
-    activeKey=key;activeRows=merged;setHotSeries(key,merged);
-    if(candleRolled)emaBuildVersion.set(key,(emaBuildVersion.get(key)||0)+1);
-    // Paint the exchange update before local persistence or background repair.
-    view.setCandles(merged);
-    if(candleRolled){
-     const now=Date.now()+serverOffset,computed=previousEma?incrementalEmaArrays(previousRows,merged,tf,now,previousEma):emaArrays(merged,tf,now);
-     setHotEma(key,merged,computed.values,tf,now);
-     view.setVegasEmaCandles(merged,computed.values);
-     void writeEma(key,computed.signature,computed.values,computed.closed.length,computed.timestamps).catch(error=>emit("realtime-ema-cache-write-failed",{symbol:instrument.symbol,timeframe:tf,error:String(error)}));
-    }else{
-     view.setVegasEmaCandles(merged,null,true);
-    }
-   }
-  }
-  // Persist asynchronously so IndexedDB latency cannot hold up the live chart or
-  // serialize subsequent WebSocket messages behind a storage transaction.
-  const persistence=writeRows(key,rows,"rest-poll",sourceTime).then(()=>{if(activeKey===key)setHotSeries(key,activeRows)}).catch(async error=>{
-   await markIncomplete(key).catch(()=>{});
-   emit("realtime-cache-write-failed",{symbol:instrument.symbol,timeframe:tf,error:String(error)});
-   try{await repairSeries(instrument,tf);}catch(repairError){emit("realtime-cache-write-repair-failed",{symbol:instrument.symbol,timeframe:tf,error:String(repairError)});}
-  });
-  if(gap){
-   await markIncomplete(key);
-   emit("realtime-gap",{symbol:instrument.symbol,timeframe:tf});
-   void persistence.then(()=>repairSeries(instrument,tf)).then(()=>emit("realtime-gap-repaired",{symbol:instrument.symbol,timeframe:tf})).catch(error=>emit("realtime-gap-repair-failed",{symbol:instrument.symbol,timeframe:tf,error:String(error)}));
-  }
- }
- function ingestRealtime(contract,tf,incoming,streamMeta={}){
-  if(destroyed||!LABELS.includes(tf)||!Array.isArray(incoming)||!incoming.length)return Promise.resolve();
-  const key=seriesKey(contract,tf),previous=ingestQueues.get(key)||Promise.resolve();
-  const job=previous.catch(()=>{}).then(()=>ingestRealtimeNow(contract,tf,incoming,streamMeta));
-  ingestQueues.set(key,job);
-  return job.finally(()=>{if(ingestQueues.get(key)===job)ingestQueues.delete(key);});
- }
  async function resyncLatest(){
   const item=instruments.find(x=>x.symbol===current.symbol),tf=current.timeframe;
   if(!item||!tf||destroyed)return null;
@@ -424,7 +361,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
  }
  function repairUniverse(options={skipActive:true,instruments}){
   if(universeRepairPromise){if(options.skipActive===false)universeRepairAgain=options;return universeRepairPromise;}
-  const job=(async()=>{let next=options;do{for(const item of next.instruments||instruments){for(const tf of LABELS){if(destroyed||isHidden())return;if(next.skipActive!==false&&item.symbol===current.symbol&&tf===current.timeframe)continue;try{await repairSeries(item,tf);}catch(error){console.warn("[V13 Gate background repair]",item.symbol,tf,error);}await delay(120);}}next=universeRepairAgain;universeRepairAgain=null;}while(next&&!destroyed&&!isHidden());})().finally(()=>{if(universeRepairPromise===job)universeRepairPromise=null;});
+  const job=(async()=>{let next=options;do{for(const item of next.instruments||instruments){for(const tf of LABELS){if(destroyed||isHidden())return;if(next.skipActive!==false&&item.symbol===current.symbol&&tf===current.timeframe)continue;try{await repairSeries(item,tf);}catch(error){console.warn("[WH Gate Forex background repair]",item.symbol,tf,error);}await delay(120);}}next=universeRepairAgain;universeRepairAgain=null;}while(next&&!destroyed&&!isHidden());})().finally(()=>{if(universeRepairPromise===job)universeRepairPromise=null;});
   universeRepairPromise=job;return job;
  }
  async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset),meta});}return {source:"Gate TradFi Forex REST",serverOffset,diagnostics,series:entries};}
@@ -436,6 +373,6 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
  }
  async function initialize(){try{await syncServerTime();initialized=true;return true;}catch(error){initialized=true;emit("server-time-unavailable",{error:String(error)});return false;}}
  function destroy(){destroyed=true;selectionToken++;for(const timer of retryTimers.values())clearTimeout(timer);retryTimers.clear();for(const job of repairing.values())void job.catch(()=>{});hotCacheChannel?.close();hotSeriesCache.clear();hotMetaCache.clear();hotEmaCache.clear();}
- return Object.freeze({initialize,select,loadOlderHistory,ingestRealtime,resyncLatest,repairUniverse,repairSeries,isSeriesComplete,exportDiagnostics,destroy,get state(){return Object.freeze({...current,serverOffset,rows:activeRows.length,latestTimestamp:activeRows.at(-1)?.t??null,verified:activeVerified});},get serverOffset(){return serverOffset;},get maintenanceState(){const running=repairing.size>0||ingestQueues.size>0||Boolean(universeRepairPromise);return Object.freeze({known:true,backfillRunning:!initialized||running,backfillRetryPending:retryTimers.size>0,maintenanceRunning:running,maintenancePending:false,maintenanceSuspended:isHidden(),destroyed});}});
+ return Object.freeze({initialize,select,loadOlderHistory,resyncLatest,repairUniverse,repairSeries,isSeriesComplete,exportDiagnostics,destroy,get state(){return Object.freeze({...current,serverOffset,rows:activeRows.length,latestTimestamp:activeRows.at(-1)?.t??null,verified:activeVerified});},get serverOffset(){return serverOffset;},get maintenanceState(){const running=repairing.size>0||Boolean(universeRepairPromise);return Object.freeze({known:true,backfillRunning:!initialized||running,backfillRetryPending:retryTimers.size>0,maintenanceRunning:running,maintenancePending:false,maintenanceSuspended:isHidden(),destroyed});}});
 }
 export { LABELS as GATE_TIMEFRAMES, KLINE_TYPES as GATE_KLINE_TYPES, TF as GATE_TIMEFRAME_SECONDS, seriesKey as gateSeriesKey, normalize as normalizeGateCandle, gaps as findGateCandleGaps, aligned as countMisalignedGateCandles, expected as expectedGateCandleStart, align as alignGateCandleBoundary, integrity as checkGateSeriesIntegrity, closedRows as getClosedGateCandles, emaArrays as buildGateEmaArrays };
