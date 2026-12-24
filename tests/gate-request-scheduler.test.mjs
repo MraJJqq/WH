@@ -18,6 +18,14 @@ test("Gate TradFi scheduler unwraps data.list and coalesces identical in-flight 
  assert.equal(a.serverTimestamp,1797638400000);
  assert.equal(gateRequestSchedulerState().active,0);
 });
+test("Gate TradFi scheduler supports ticker object responses",async()=>{
+ const fetchImpl=async()=>({ok:true,status:200,headers:{get:()=>null},json:async()=>({timestamp:1797638400000,data:{last_price:"1.08542",today_open_price:"1.08310",status:"open"}})});
+ const result=await requestGateJSON("https://api.gateio.ws/api/v4/tradfi/symbols/EURUSD/tickers",{seriesKey:"gate-tradfi:EURUSD:ticker",responseType:"data",fetchImpl});
+ assert.equal(result.data.last_price,"1.08542");
+ assert.equal(result.data.today_open_price,"1.08310");
+ assert.equal(result.serverTimestamp,1797638400000);
+});
+
 test("Gate scheduler enforces its three-request concurrency ceiling",async()=>{
  let active=0,maxActive=0;
  const fetchImpl=async()=>{active++;maxActive=Math.max(maxActive,active);await new Promise(resolve=>setTimeout(resolve,15));active--;return response();};
