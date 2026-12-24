@@ -8,6 +8,7 @@ const API="https://api.gateio.ws";
 const KLINE_TYPES=Object.freeze({"1H":"1h","4H":"4h","1D":"1d"});
 const TF=Object.freeze({"1H":3600,"4H":14400,"1D":86400});
 const LABELS=Object.freeze(Object.keys(TF));
+const MARKET_STATUS_BY_SYMBOL=new Map();
 const PAGE=500,MAX_PAGES=1000,EMA_BUILD_VERSION=5;
 const historyWindow=tf=>(PAGE-1)*TF[tf]*1000;
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -26,10 +27,18 @@ function normalize(raw){
 function merge(...sets){const map=new Map();for(const rows of sets)for(const row of rows||[])if(row)map.set(row.t,row);return [...map.values()].sort((a,b)=>a.t-b.t);}
 function gaps(rows,tf){const step=TF[tf],out=[];for(let i=1;i<rows.length;i++){const missing=[];for(let t=rows[i-1].t+step;t<rows[i].t;t+=step)if(!isGateForexClosedBar(t))missing.push(t);if(missing.length)out.push({from:missing[0],to:missing.at(-1),count:missing.length});}return out;}
 function aligned(rows,tf){return 0;}
-function expected(tf,now,rows=[]){return rows.length?closedRows(rows,tf,now).at(-1)?.t??null:Math.floor(Math.floor(now/1000)/TF[tf])*TF[tf]-TF[tf];}
-function closedRows(rows,tf,now){return rows.filter(row=>row.t+TF[tf]<=now/1000);}
-function emaArrays(rows,tf,now){
- const closed=closedRows(rows,tf,now),calculated=calculateVegasEma(closed),closedByTime=new Map(closed.map((row,index)=>[row.t,index])),out={};
+function expected(tf,now,rows=[],symbol=""){return rows.length?closedRows(rows,tf,now,symbol).at(-1)?.t??null:Math.floor(Math.floor(now/1000)/TF[tf])*TF[tf]-TF[tf];}
+function closedRows(rows,tf,now,symbol=""){
+ const nowSeconds=now/1000,status=MARKET_STATUS_BY_SYMBOL.get(symbol);
+ return rows.filter((row,index)=>{
+  const next=rows[index+1];if(next&&next.t<=nowSeconds)return true;
+  const closeTime=Number(status?.close_time);
+  if(Number.isFinite(closeTime)&&closeTime>row.t&&closeTime<=row.t+TF[tf]+7200)return nowSeconds>=closeTime;
+  return row.t+TF[tf]<=nowSeconds;
+ });
+}
+function emaArrays(rows,tf,now,symbol=""){
+ const closed=closedRows(rows,tf,now,symbol),calculated=calculateVegasEma(closed),closedByTime=new Map(closed.map((row,index)=>[row.t,index])),out={};
  for(const def of EMA_DEFS){
   const values=new Array(rows.length).fill(null),source=calculated.get(def.period);let carried=null;
   for(let i=0;i<rows.length;i++){
@@ -41,9 +50,9 @@ function emaArrays(rows,tf,now){
  }
  return {closed,values:out,signature:emaSourceSignature(closed),timestamps:rows.map(row=>row.t)};
 }
-function incrementalEmaArrays(previousRows,rows,tf,now,previousValues){
- const closed=closedRows(rows,tf,now),lastClosed=closed.at(-1),closedIndex=lastClosed?rows.findIndex(row=>row.t===lastClosed.t):-1;
- if(!Array.isArray(previousRows)||!previousRows.length||!previousValues||closedIndex!==previousRows.length-1||rows.length!==previousRows.length+1)return emaArrays(rows,tf,now);
+function incrementalEmaArrays(previousRows,rows,tf,now,previousValues,symbol=""){
+ const closed=closedRows(rows,tf,now,symbol),lastClosed=closed.at(-1),closedIndex=lastClosed?rows.findIndex(row=>row.t===lastClosed.t):-1;
+ if(!Array.isArray(previousRows)||!previousRows.length||!previousValues||closedIndex!==previousRows.length-1||rows.length!==previousRows.length+1)return emaArrays(rows,tf,now,symbol);
  const priorIndex=previousRows.length-2,out={};
  for(const def of EMA_DEFS){
   const source=previousValues[String(def.period)];
@@ -64,8 +73,8 @@ function incrementalEmaArrays(previousRows,rows,tf,now,previousValues){
  }
  return {closed,values:out,signature:emaSourceSignature(closed),timestamps:rows.map(row=>row.t)};
 }
-function integrity(rows,tf,now){
- const missing=gaps(rows,tf),misaligned=aligned(rows,tf),closed=closedRows(rows,tf,now),last=closed.at(-1)?.t??null,exp=expected(tf,now,rows),lag=0;
+function integrity(rows,tf,now,symbol=""){
+ const missing=gaps(rows,tf),misaligned=aligned(rows,tf),closed=closedRows(rows,tf,now,symbol),last=closed.at(-1)?.t??null,exp=expected(tf,now,rows,symbol),lag=0;
  return {ok:rows.length>0&&missing.length===0&&misaligned===0,gaps:missing,misaligned,latest:last,expected:exp,lag,count:rows.length,closedCount:closed.length};
 }
 export function createGateKlineController({view,instruments,isHidden=()=>false,onState=()=>{}}={}){
@@ -130,25 +139,25 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
  async function readEma(key){const d=await db();return new Promise((resolve,reject)=>{const r=d.transaction("ema","readonly").objectStore("ema").get(key);r.onsuccess=()=>resolve(r.result||null);r.onerror=()=>reject(r.error);});}
  async function writeEma(key,signature,values,closedCount,timestamps){const d=await db();return new Promise((resolve,reject)=>{const tx=d.transaction("ema","readwrite");tx.objectStore("ema").put({key,signature,values,closedCount,timestamps,emaBuildVersion:EMA_BUILD_VERSION,updatedAt:Date.now()});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
  const hotEmaCache=new Map();
- function getHotEma(key,rows,tf,now=Date.now()+serverOffset){
+ function getHotEma(key,rows,tf,now=Date.now()+serverOffset,symbol=""){
   const entry=hotEmaCache.get(key);
   if(!entry||entry.timestamps.length!==rows.length||entry.timestamps.some((timestamp,index)=>timestamp!==rows[index].t)||
-     entry.signature!==emaSourceSignature(closedRows(rows,tf,now))){hotEmaCache.delete(key);return null}
+     entry.signature!==emaSourceSignature(closedRows(rows,tf,now,symbol))){hotEmaCache.delete(key);return null}
   hotEmaCache.delete(key);hotEmaCache.set(key,entry);return entry.values;
  }
- function getHotEmaForRollover(key,rows,tf,now=Date.now()+serverOffset){
+ function getHotEmaForRollover(key,rows,tf,now=Date.now()+serverOffset,symbol=""){
   const entry=hotEmaCache.get(key);
   if(!entry||rows.length<2||entry.timestamps.length!==rows.length||entry.timestamps.some((timestamp,index)=>timestamp!==rows[index].t)||
-     entry.signature!==emaSourceSignature(closedRows(rows.slice(0,-1),tf,now))){hotEmaCache.delete(key);return null}
+     entry.signature!==emaSourceSignature(closedRows(rows.slice(0,-1),tf,now,symbol))){hotEmaCache.delete(key);return null}
   hotEmaCache.delete(key);hotEmaCache.set(key,entry);return entry.values;
  }
- function setHotEma(key,rows,values,tf,now=Date.now()+serverOffset){
+ function setHotEma(key,rows,values,tf,now=Date.now()+serverOffset,symbol=""){
   hotEmaCache.delete(key);
-  hotEmaCache.set(key,{timestamps:rows.map(row=>row.t),signature:emaSourceSignature(closedRows(rows,tf,now)),values});
+  hotEmaCache.set(key,{timestamps:rows.map(row=>row.t),signature:emaSourceSignature(closedRows(rows,tf,now,symbol)),values});
   while(hotEmaCache.size>8)hotEmaCache.delete(hotEmaCache.keys().next().value);
  }
- function emaCacheMatches(cached,rows,tf,now){
-  const closed=closedRows(rows,tf,now),cachedValues=cached?.values||{},requiredLength=rows.length;
+ function emaCacheMatches(cached,rows,tf,now,symbol=""){
+  const closed=closedRows(rows,tf,now,symbol),cachedValues=cached?.values||{},requiredLength=rows.length;
   const valuesLengthMismatch=Object.values(cachedValues).some(values=>!Array.isArray(values)||values.length!==requiredLength);
   const missingPeriods=EMA_DEFS.some(def=>!Array.isArray(cachedValues[String(def.period)]));
   const timestampMismatch=!Array.isArray(cached?.timestamps)||cached.timestamps.length!==rows.length||cached.timestamps.some((timestamp,index)=>timestamp!==rows[index].t);
@@ -161,26 +170,26 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
    current.symbol===symbol&&current.contract===contract&&current.timeframe===tf;
   const currentRows=()=>activeKey===key&&Array.isArray(activeRows)?activeRows:rows;
   let targetRows=currentRows(),now=Date.now()+serverOffset;
-  const displayReady=targetRows.length>0&&gaps(targetRows,tf).length===0&&closedRows(targetRows,tf,now).length>=Math.min(...EMA_DEFS.map(def=>def.period));
+  const displayReady=targetRows.length>0&&gaps(targetRows,tf).length===0&&closedRows(targetRows,tf,now,symbol).length>=Math.min(...EMA_DEFS.map(def=>def.period));
   if(!displayReady)return;
-  let values=getHotEma(key,targetRows,tf,now);
+  let values=getHotEma(key,targetRows,tf,now,symbol);
   if(values){if(matches())view.setVegasEmaCandles(targetRows,values);return}
   const cached=await readEma(key).catch(()=>null);
   if(!matches())return;
   targetRows=currentRows();now=Date.now()+serverOffset;
-  if(emaCacheMatches(cached,targetRows,tf,now)){
-   values=cached.values;setHotEma(key,targetRows,values,tf,now);
+  if(emaCacheMatches(cached,targetRows,tf,now,symbol)){
+   values=cached.values;setHotEma(key,targetRows,values,tf,now,symbol);
    if(matches())view.setVegasEmaCandles(targetRows,values);
    return;
   }
-  const computed=emaArrays(targetRows,tf,now);
+  const computed=emaArrays(targetRows,tf,now,symbol);
   if(!matches())return;
   await writeEma(key,computed.signature,computed.values,computed.closed.length,computed.timestamps);
   if(!matches())return;
   targetRows=currentRows();now=Date.now()+serverOffset;
   if(computed.timestamps.length!==targetRows.length||computed.timestamps.some((timestamp,index)=>timestamp!==targetRows[index].t)||
-     computed.signature!==emaSourceSignature(closedRows(targetRows,tf,now)))return;
-  setHotEma(key,targetRows,computed.values,tf,now);
+     computed.signature!==emaSourceSignature(closedRows(targetRows,tf,now,symbol)))return;
+  setHotEma(key,targetRows,computed.values,tf,now,symbol);
   view.setVegasEmaCandles(targetRows,computed.values);
   emit("ema-cache-background-ready",{symbol,timeframe:tf,count:targetRows.length,source:"rebuilt"});
  }
@@ -190,7 +199,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const key=seriesKey(contract,tf),previousActiveKey=activeKey;
   activeKey=key;activeRows=rows;activeMeta=meta;activeVerified=verified;
   setHotSeries(key,rows);if(meta)touchCache(hotMetaCache,key,meta);
-  const now=Date.now()+serverOffset,check=integrity(rows,tf,now),revision=(emaBuildVersion.get(key)||0)+1;
+  const now=Date.now()+serverOffset,check=integrity(rows,tf,now,symbol),revision=(emaBuildVersion.get(key)||0)+1;
   emaBuildVersion.set(key,revision);
   // K-line cache is the first display source; EMA verification/rebuild never blocks it.
   view.setCandles(rows);
@@ -228,7 +237,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
    let rows=await readSeries(key),meta=await readMeta(key);
    const latest=await retry(()=>fetchLatest(contractOf(instrument),tf));
    rows=merge(rows,latest);if(latest.length){await writeRows(key,latest,"rest-latest",requestStartedAt);rows=await readSeries(key);lastBySeries.set(key,rows.at(-1)?.t??0);}
-   if(current.symbol===instrument.symbol&&current.contract===contractOf(instrument)&&current.timeframe===tf){const liveMeta=await readMeta(key),liveCheck=integrity(rows,tf,Date.now()+serverOffset);await applyView(rows,liveMeta,Boolean(liveMeta?.historyBoundaryReached&&liveCheck.ok&&isValidHistoryBoundaryProof(liveMeta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:liveMeta.historyBoundaryStatus})),requestSelectionToken,instrument.symbol,contractOf(instrument),tf);}
+   if(current.symbol===instrument.symbol&&current.contract===contractOf(instrument)&&current.timeframe===tf){const liveMeta=await readMeta(key),liveCheck=integrity(rows,tf,Date.now()+serverOffset,instrument.symbol);await applyView(rows,liveMeta,Boolean(liveMeta?.historyBoundaryReached&&liveCheck.ok&&isValidHistoryBoundaryProof(liveMeta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:liveMeta.historyBoundaryStatus})),requestSelectionToken,instrument.symbol,contractOf(instrument),tf);}
    let pageCount=0,historyBoundaryProof=meta?.historyBoundaryProof||null,historyBoundaryStatus=meta?.historyBoundaryStatus||null,boundaryCandidate=meta?.historyBoundaryCandidate||null,boundaryPending=false;
    let historyBoundaryReached=meta?.historyBoundaryReached===true&&isValidHistoryBoundaryProof(historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:historyBoundaryStatus})&&!forceHistory;
    if(forceHistory){historyBoundaryProof=null;historyBoundaryStatus=null;boundaryCandidate=null;}
@@ -270,9 +279,9 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
    }
    await writeRows(key,rows,"rest-repair",requestStartedAt);
    rows=await readSeries(key);lastBySeries.set(key,rows.at(-1)?.t??0);
-   const result=integrity(rows,tf,Date.now()+serverOffset);
+   const result=integrity(rows,tf,Date.now()+serverOffset,instrument.symbol);
    const complete=result.ok&&historyBoundaryReached&&isValidHistoryBoundaryProof(historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:historyBoundaryStatus});
-   const closed=closedRows(rows,tf,Date.now()+serverOffset);
+   const closed=closedRows(rows,tf,Date.now()+serverOffset,instrument.symbol);
    await writeMeta(key,{complete,historyBoundaryReached:complete,historyBoundaryProof:complete?historyBoundaryProof:null,historyBoundaryStatus:complete?historyBoundaryStatus:"not-yet-confirmed",historyBoundaryCandidate:boundaryCandidate,candleCount:rows.length,oldestTimestamp:rows[0]?.t??null,newestTimestamp:rows.at(-1)?.t??null,historyBarsAvailable:rows.length,closedCount:closed.length,emaReady:closed.length>=676,checkedAt:Date.now(),gapCount:result.gaps.length,misalignedCount:result.misaligned,latest:result.latest,expected:result.expected,lag:result.lag,pages:pageCount,integrityPending:false});
    if(!complete)throw new Error("完整性未通过：gap="+result.gaps.length+" misaligned="+result.misaligned+" lag="+result.lag+" pages="+pageCount+" historyBoundary="+historyBoundaryReached+(boundaryPending?"（历史边界等待第二轮确认）":""));
    const retryTimer=retryTimers.get(key);if(retryTimer){clearTimeout(retryTimer);retryTimers.delete(key);}retryAttempts.delete(key);
@@ -306,7 +315,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
      return {loaded:probe.rows.length,total:expanded.length};
     }
     if(probe.proof){
-     const latestRows=await readSeries(key),check=integrity(latestRows,tf,Date.now()+serverOffset);
+     const latestRows=await readSeries(key),check=integrity(latestRows,tf,Date.now()+serverOffset,symbol);
      await writeMeta(key,{historyBoundaryReached:true,historyBoundaryProof:probe.proof,historyBoundaryStatus:probe.status,complete:check.ok,candleCount:latestRows.length,oldestTimestamp:latestRows[0]?.t??null,newestTimestamp:latestRows.at(-1)?.t??null,checkedAt:Date.now()});
      emit("history-edge-exhausted",{symbol,timeframe:tf,oldestTimestamp:oldest});
      return {loaded:0,boundary:true};
@@ -331,14 +340,14 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const token=++selectionToken;current={symbol,contract,timeframe:tf};const key=seriesKey(contract,tf);
   try{
    const [cached,meta]=await Promise.all([readSeries(key),readMeta(key)]);if(token!==selectionToken)return false;
-   const quick=integrity(cached,tf,Date.now()+serverOffset),verified=Boolean(meta?.historyBoundaryReached&&quick.ok&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:cached[0]?.t??null,status:meta.historyBoundaryStatus}));
+   const quick=integrity(cached,tf,Date.now()+serverOffset,symbol),verified=Boolean(meta?.historyBoundaryReached&&quick.ok&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:cached[0]?.t??null,status:meta.historyBoundaryStatus}));
    await applyView(cached,meta,verified,token,symbol,contract,tf);if(token!==selectionToken)return false;emit("cache-shown",{symbol,timeframe:tf,count:cached.length,verified});
    void repairSeries(instrument,tf).then(async rows=>{
     if(token!==selectionToken||current.symbol!==symbol||current.contract!==contract||current.timeframe!==tf)return;
     const latestMeta=await readMeta(key);await applyView(rows,latestMeta,Boolean(latestMeta?.historyBoundaryReached&&isValidHistoryBoundaryProof(latestMeta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:latestMeta.historyBoundaryStatus})),token,symbol,contract,tf);
    }).catch(error=>{if(token===selectionToken)emit("selection-repair-pending",{symbol,timeframe:tf,error:String(error)});});
    return true;
-  }catch(error){if(token===selectionToken){const rows=await readSeries(key).catch(()=>[]);const meta=await readMeta(key).catch(()=>null);const quick=integrity(rows,tf,Date.now()+serverOffset),cachedVerified=Boolean(meta?.historyBoundaryReached&&quick.ok&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:meta.historyBoundaryStatus}));await applyView(rows,meta,cachedVerified,token,symbol,contract,tf);emit("selection-failed",{symbol,timeframe:tf,error:String(error)});}return false;}
+  }catch(error){if(token===selectionToken){const rows=await readSeries(key).catch(()=>[]);const meta=await readMeta(key).catch(()=>null);const quick=integrity(rows,tf,Date.now()+serverOffset,symbol),cachedVerified=Boolean(meta?.historyBoundaryReached&&quick.ok&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:meta.historyBoundaryStatus}));await applyView(rows,meta,cachedVerified,token,symbol,contract,tf);emit("selection-failed",{symbol,timeframe:tf,error:String(error)});}return false;}
  }
  async function resyncLatest(){
   const item=instruments.find(x=>x.symbol===current.symbol),tf=current.timeframe;
@@ -350,7 +359,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   if(latest.length)await writeRows(key,latest,"rest-resync-latest",requestStartedAt);
   const rows=await readSeries(key),meta=await readMeta(key);
   lastBySeries.set(key,rows.at(-1)?.t??0);
-  const check=integrity(rows,tf,Date.now()+serverOffset);
+  const check=integrity(rows,tf,Date.now()+serverOffset,item.symbol);
   const proofValid=Boolean(meta?.historyBoundaryReached&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:meta.historyBoundaryStatus}));
   if(token===selectionToken&&current.symbol===item.symbol&&current.contract===contractOf(item)&&current.timeframe===tf){
    await applyView(rows,meta,proofValid&&check.ok,token,item.symbol,contractOf(item),tf);
@@ -364,7 +373,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const job=(async()=>{let next=options;do{for(const item of next.instruments||instruments){for(const tf of LABELS){if(destroyed||isHidden())return;if(next.skipActive!==false&&item.symbol===current.symbol&&tf===current.timeframe)continue;try{await repairSeries(item,tf);}catch(error){console.warn("[WH Gate Forex background repair]",item.symbol,tf,error);}await delay(120);}}next=universeRepairAgain;universeRepairAgain=null;}while(next&&!destroyed&&!isHidden());})().finally(()=>{if(universeRepairPromise===job)universeRepairPromise=null;});
   universeRepairPromise=job;return job;
  }
- async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset),meta});}return {source:"Gate TradFi Forex REST",serverOffset,calendar:gateForexCalendarState(),diagnostics,series:entries};}
+ async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset,item.symbol),meta});}return {source:"Gate TradFi Forex REST",serverOffset,calendar:gateForexCalendarState(),diagnostics,series:entries};}
  async function isSeriesComplete(instrument,tf){
   if(!LABELS.includes(tf))return false;
   const key=seriesKey(contractOf(instrument),tf),[meta,count]=await Promise.all([readMeta(key),countSeriesRows(key)]);
@@ -372,7 +381,13 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
    isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:meta.oldestTimestamp,status:meta.historyBoundaryStatus});
  }
  async function initialize(){try{await syncServerTime();initialized=true;return true;}catch(error){initialized=true;emit("server-time-unavailable",{error:String(error)});return false;}}
- function destroy(){destroyed=true;selectionToken++;for(const timer of retryTimers.values())clearTimeout(timer);retryTimers.clear();for(const job of repairing.values())void job.catch(()=>{});hotCacheChannel?.close();hotSeriesCache.clear();hotMetaCache.clear();hotEmaCache.clear();}
- return Object.freeze({initialize,select,loadOlderHistory,resyncLatest,repairUniverse,repairSeries,isSeriesComplete,exportDiagnostics,destroy,get state(){return Object.freeze({...current,serverOffset,rows:activeRows.length,latestTimestamp:activeRows.at(-1)?.t??null,verified:activeVerified});},get serverOffset(){return serverOffset;},get maintenanceState(){const running=repairing.size>0||Boolean(universeRepairPromise);return Object.freeze({known:true,backfillRunning:!initialized||running,backfillRetryPending:retryTimers.size>0,maintenanceRunning:running,maintenancePending:false,maintenanceSuspended:isHidden(),destroyed});}});
+ function updateMarketStatus(rows){
+  if(!Array.isArray(rows))return false;
+  for(const row of rows)if(row?.symbol)MARKET_STATUS_BY_SYMBOL.set(String(row.symbol),row);
+  if(activeKey&&current.symbol&&activeRows.length){const revision=(emaBuildVersion.get(activeKey)||0)+1;emaBuildVersion.set(activeKey,revision);void prepareEmaDisplay(activeKey,activeRows,current.timeframe,selectionToken,revision,current.symbol,current.contract).catch(error=>emit("ema-market-close-refresh-failed",{symbol:current.symbol,timeframe:current.timeframe,error:String(error)}));}
+  return true;
+ }
+ function destroy(){destroyed=true;selectionToken++;MARKET_STATUS_BY_SYMBOL.clear();for(const timer of retryTimers.values())clearTimeout(timer);retryTimers.clear();for(const job of repairing.values())void job.catch(()=>{});hotCacheChannel?.close();hotSeriesCache.clear();hotMetaCache.clear();hotEmaCache.clear();}
+ return Object.freeze({initialize,select,loadOlderHistory,resyncLatest,updateMarketStatus,repairUniverse,repairSeries,isSeriesComplete,exportDiagnostics,destroy,get state(){return Object.freeze({...current,serverOffset,rows:activeRows.length,latestTimestamp:activeRows.at(-1)?.t??null,verified:activeVerified});},get serverOffset(){return serverOffset;},get maintenanceState(){const running=repairing.size>0||Boolean(universeRepairPromise);return Object.freeze({known:true,backfillRunning:!initialized||running,backfillRetryPending:retryTimers.size>0,maintenanceRunning:running,maintenancePending:false,maintenanceSuspended:isHidden(),destroyed});}});
 }
 export { LABELS as GATE_TIMEFRAMES, KLINE_TYPES as GATE_KLINE_TYPES, TF as GATE_TIMEFRAME_SECONDS, seriesKey as gateSeriesKey, normalize as normalizeGateCandle, gaps as findGateCandleGaps, aligned as countMisalignedGateCandles, expected as expectedGateCandleStart, align as alignGateCandleBoundary, integrity as checkGateSeriesIntegrity, closedRows as getClosedGateCandles, emaArrays as buildGateEmaArrays };
