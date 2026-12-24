@@ -146,6 +146,7 @@ export function requestGateJSON(url, {
   maxAttempts = MAX_ATTEMPTS,
   shouldContinue = () => true,
   fetchImpl = globalThis.fetch,
+  responseType = "list",
   _crossTabManaged = false
 } = {}) {
   if (signal?.aborted) return Promise.reject(abortError(signal));
@@ -188,6 +189,7 @@ export function requestGateJSON(url, {
     const entry = { controller, subscribers: 0, settled: false, promise: null, task: null, priority: PRIORITY[priority] ?? PRIORITY.history };
     entry.promise = withCrossTabRequestCache(dedupeKey, lockSignal => requestGateJSON(url, {
       signal: lockSignal, priority: Object.keys(PRIORITY).find(name => PRIORITY[name] === entry.priority) || priority, seriesKey, timeoutMs, maxAttempts, shouldContinue, fetchImpl,
+      responseType,
       _crossTabManaged: true
     }), controller.signal);
     crossTabRequests.set(dedupeKey, entry);
@@ -225,15 +227,17 @@ export function requestGateJSON(url, {
             }
             if (!response.ok) throw new Error("Gate HTTP " + response.status);
             const body = await response.json();
-            const rows = Array.isArray(body) ? body : body?.data?.list;
-            if (!Array.isArray(rows)) throw new Error("Gate TradFi returned invalid K-line list");
-            return { rows, timestamp: Number(body?.timestamp) || null };
+            const payload = responseType === "data" ? body?.data : (Array.isArray(body) ? body : body?.data?.list);
+            if (responseType === "data" ? (!payload || typeof payload !== "object" || Array.isArray(payload)) : !Array.isArray(payload)) {
+              throw new Error("Gate TradFi returned an invalid " + responseType + " payload");
+            }
+            return { rows: Array.isArray(payload) ? payload : [], data: responseType === "data" ? payload : null, timestamp: Number(body?.timestamp) || null };
           } finally {
             clearTimeout(timer);
             sharedController.signal.removeEventListener("abort", forwardAbort);
           }
         }, seriesKey, sharedController.signal);
-        return { rows: result.rows, requestedAt, serverTimestamp: result.timestamp };
+        return { rows: result.rows, data: result.data, requestedAt, serverTimestamp: result.timestamp };
       } catch (error) {
         lastError = error;
         if (sharedController.signal.aborted) throw abortError(sharedController.signal);
