@@ -56,6 +56,7 @@ test("Gate Forex market polling respects live status and uses one-minute REST ca
  assert.match(runtime,/\/api\/v4\/tradfi\/symbols/);
  assert.match(runtime,/\/tickers/);
  assert.match(runtime,/state\?\.status==="open"/);
+ assert.match(runtime,/controller\.updateMarketStatus\(rows\)/);
  assert.match(runtime,/},60000\)/);
  assert.match(runtime,/requestGateJSON/);
  assert.match(runtime,/responseType:"data"/);
