@@ -1,7 +1,7 @@
-name: V14 validation
+name: WH validation
 on:
   push:
-    branches: [main, cleanup/v14-residual-cleanup]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
