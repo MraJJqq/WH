@@ -57,6 +57,8 @@ test("Gate Forex market polling respects live status and uses one-minute REST ca
  assert.match(runtime,/\/tickers/);
  assert.match(runtime,/state\?\.status==="open"/);
  assert.match(runtime,/},60000\)/);
+ assert.match(runtime,/requestGateJSON/);
+ assert.match(runtime,/responseType:"data"/);
  assert.doesNotMatch(runtime,/createGateWebSocketSubscriptions|futures\.tickers|futures\.candlesticks/);
 });
 test("WH history proof accepts only Gate Forex native intervals",async()=>{
