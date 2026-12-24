@@ -3,18 +3,19 @@ import assert from "node:assert/strict";
 import { requestGateJSON, gateRequestSchedulerState } from "../kline/gate-request-scheduler.js";
 import { withKlineSeriesLock } from "../kline/series-coordinator.js";
 
-const response=()=>({ok:true,status:200,headers:{get:()=>null},json:async()=>[{t:1,c:2}]});
-test("Gate scheduler coalesces identical in-flight requests in one runtime",async()=>{
+const response=()=>({ok:true,status:200,headers:{get:()=>null},json:async()=>({timestamp:1797638400000,data:{list:[{t:1,c:2}]}})});
+test("Gate TradFi scheduler unwraps data.list and coalesces identical in-flight requests",async()=>{
  let calls=0;
  const fetchImpl=async()=>{calls++;await new Promise(resolve=>setTimeout(resolve,15));return response();};
- const url="https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=BTC_USDT&interval=1h&limit=2000";
+ const url="https://api.gateio.ws/api/v4/tradfi/symbols/EURUSD/klines?kline_type=1h&limit=500";
  const [a,b]=await Promise.all([
-  requestGateJSON(url,{seriesKey:"gate-usdt:BTC_USDT:1H",fetchImpl}),
-  requestGateJSON(url,{seriesKey:"gate-usdt:BTC_USDT:1H",fetchImpl})
+  requestGateJSON(url,{seriesKey:"gate-tradfi:EURUSD:1H",fetchImpl}),
+  requestGateJSON(url,{seriesKey:"gate-tradfi:EURUSD:1H",fetchImpl})
  ]);
  assert.equal(calls,1);
  assert.deepEqual(a.rows,[{t:1,c:2}]);
  assert.deepEqual(b.rows,[{t:1,c:2}]);
+ assert.equal(a.serverTimestamp,1797638400000);
  assert.equal(gateRequestSchedulerState().active,0);
 });
 test("Gate scheduler enforces its three-request concurrency ceiling",async()=>{
