@@ -96,7 +96,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   return result.rows;
  }
  async function retry(fn,attempts=1){let error;for(let i=0;i<attempts;i++){try{return await fn();}catch(e){error=e;if(i===attempts-1)break;await delay(Math.min(8000,500*2**i));}}throw error;}
- async function syncServerTime(){lastServerSyncAttemptAt=Date.now();const before=Date.now(),response=await fetch(API+"/api/v4/tradfi/symbols",{cache:"no-store"});if(!response.ok)throw new Error("Gate TradFi server time HTTP "+response.status);const json=await response.json(),time=Number(json.timestamp),after=Date.now();if(!Number.isFinite(time))throw new Error("Gate TradFi server timestamp invalid");serverOffset=time-(before+after)/2;lastServerSyncAt=after;return serverOffset;}
+ async function syncServerTime(){lastServerSyncAttemptAt=Date.now();const before=Date.now(),result=await requestGateJSON(API+"/api/v4/tradfi/symbols",{priority:"latest",seriesKey:"gate-tradfi:market:symbols"}),after=Date.now(),time=Number(result.serverTimestamp);if(!Number.isFinite(time))throw new Error("Gate TradFi server timestamp invalid");serverOffset=time-(before+after)/2;lastServerSyncAt=after;return serverOffset;}
  async function refreshServerTimeIfStale(){const now=Date.now();if(now-lastServerSyncAt>30*60*1000&&now-lastServerSyncAttemptAt>5*60*1000)await retry(syncServerTime);}
  async function readSeries(key){
   const hot=getHotSeries(key);if(hot)return hot;
