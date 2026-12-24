@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
- normalizeGateCandle, findGateCandleGaps, expectedGateCandleStart, buildGateEmaArrays
+ normalizeGateCandle, findGateCandleGaps, expectedGateCandleStart, buildGateEmaArrays, createGateKlineController, getClosedGateCandles
 } from "../kline/gate-kline-controller.js";
 
 test("Gate TradFi candle objects normalize without synthetic volume fields",()=>{
@@ -37,6 +37,16 @@ test("Forex EMA uses the same closed-candle-only pipeline on native periods",()=
  const result=buildGateEmaArrays(rows,tf,now);
  assert.equal(result.closed.length,700);
  assert.equal(result.values["676"][700],result.values["676"][699]);
+});
+test("Gate market close_time closes the active Forex candle even before a fixed 24-hour boundary",()=>{
+ const now=Date.UTC(2026,11,24,22)/1000,row={t:now-12*3600,o:1.08,h:1.09,l:1.07,c:1.085,v:0,q:0};
+ const controller=createGateKlineController({view:{},instruments:[{symbol:"EURUSD",contract:"EURUSD"}]});
+ try{
+  controller.updateMarketStatus([{symbol:"EURUSD",status:"open",close_time:now+12*3600}]);
+  assert.deepEqual(getClosedGateCandles([row],"1D",now*1000,"EURUSD"),[]);
+  controller.updateMarketStatus([{symbol:"EURUSD",status:"closed",close_time:now-60}]);
+  assert.deepEqual(getClosedGateCandles([row],"1D",now*1000,"EURUSD"),[row]);
+ }finally{controller.destroy();}
 });
 test("Forex gap detection does not create weekend candles",()=>{
  const friday=Date.UTC(2026,11,25,8)/1000,monday=Date.UTC(2026,11,28,8)/1000;
