@@ -1,11 +1,27 @@
-# VEGAS V14 · Gate
+# WH · Gate Forex
 
-V14 is a standalone Gate-based application. Its presentation and interaction modules retain proven implementations; the market adapter and native candle periods are Gate-specific.
+WH is an independent Gate TradFi Forex market-viewing application. Its presentation, interaction, K-line, EMA, cache, drawing, card, logo, and lifecycle systems are based on the stable V14 implementation. The market-data adapter is specific to Gate TradFi.
 
-- Instruments: BTC, HYPE, XAU, CL, SKHYNIX, MU, OPENAI, MSFT, GOOGL, SPCX, NVDA.
-- Native periods: 15m, 30m, 1H, 4H, 8H.
-- Presentation and interaction: established K-line/EMA view, drawing tools, logo, rolling cards, page lifecycle, symbol rotation and timeframe transitions.
-- Market adapter: Gate USDT perpetual futures REST + WebSocket.
-- Data lifecycle: cache-first rendering, IndexedDB persistence, independent background history repair, real-time candle ingestion, and non-blocking EMA preparation.
+## Instruments and periods
 
-Run validation with `npm test`.
+- EURUSD
+- GBPUSD
+- Native Gate TradFi periods: 1H, 4H, 1D
+
+## Gate market-data rules
+
+- Market status and session times: `GET /api/v4/tradfi/symbols`.
+- Latest card quotes: `GET /api/v4/tradfi/symbols/{symbol}/tickers`.
+- Native candles and historical backfill: `GET /api/v4/tradfi/symbols/{symbol}/klines`.
+- K-line requests use Gate's native `kline_type` values (`1h`, `4h`, `1d`) and a maximum page size of 500.
+- REST polling cadence for cards and the selected K-line is 60 seconds. No futures or spot WebSocket subscription is used.
+- Gate's live symbol status and next-open fields take precedence for current session state.
+- Weekend and published full-market holiday closures are handled by `kline/gate-forex-calendar.js`. Gate does not expose a public historical holiday-calendar API; update this file from Gate's monthly CFD holiday schedule when a new schedule is published. Current entries cover the published December 2026 schedule and January 1, 2027 closure.
+
+## Data lifecycle
+
+The V14 cache-first display, IndexedDB persistence, history backfill, cross-tab request coordination, K-line rendering, EMA preparation, drawing tools, card rotation, and device lifecycle are retained. Gate TradFi candles remain native; no synthetic timeframe aggregation is performed.
+
+## Validation
+
+Run `npm test` before treating a commit as stable.
