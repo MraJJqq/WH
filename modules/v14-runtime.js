@@ -4,7 +4,6 @@ import { mountV14DrawingTools } from "./drawing-tools/v14-drawing-tools.js";
 import { createPageLifecycle } from "./shared/page-lifecycle-v14.js";
 import { createV14KlineView } from "../kline/v14-kline-view.js";
 import { createGateKlineController } from "../kline/gate-kline-controller.js";
-import { createGateWebSocketSubscriptions } from "../kline/gate-websocket-subscriptions.js";
 import { normalizeGateCardTicker } from "../cards/gate-card-ticker.js";
 import { createKlineRotationPause } from "./kline-rotation-pause.js";
 import { createV14BackfillSystem } from "../kline/v14-backfill-system.js";
@@ -12,8 +11,9 @@ import { createV14MaintenanceCoordinator } from "../kline/v14-maintenance-coordi
 
 const lifecycle=createLifecycleScope();
 const app=document.getElementById("app"),rollingFrame=document.getElementById("rolling-cards-frame"),logoFrame=document.getElementById("logo-frame"),timeframeFrame=document.getElementById("timeframe-frame"),klineHost=document.getElementById("kline-host");
-const STORAGE="vegas-v14-selected-timeframe",RANDOM_START="vegas-v14-last-random-start",TIMEFRAMES=["15m","30m","1H","2H","4H","8H","D"];
-let timeframe="4H",destroyed=false,logoIndex=0,rotationTimer=null,transitionTimer=null,interactionResumeTimer=null,userRotationPaused=true,transitionActive=false,activeTarget=null,queuedTarget=null,transitionRun=0,pageLifecycle=null,subscriptionManager=null,controller=null,backfill=null,maintenance=null,activeUniverse=INSTRUMENTS,universeReady=false,controllerReady=false,pendingRealtime=[];
+const STORAGE="vegas-wh-selected-timeframe",RANDOM_START="vegas-wh-last-random-start",TIMEFRAMES=["1H","4H","1D"];
+let timeframe="4H",destroyed=false,logoIndex=0,rotationTimer=null,transitionTimer=null,interactionResumeTimer=null,userRotationPaused=true,transitionActive=false,activeTarget=null,queuedTarget=null,transitionRun=0,pageLifecycle=null,marketPollTimer=null,marketPollBusy=false,controller=null,backfill=null,maintenance=null,activeUniverse=INSTRUMENTS,universeReady=false,controllerReady=false;
+const marketState=new Map();
 const interactionLocks=new Set();
 let sessionQueue=[...createSessionQueue()],previous="";
 try{const saved=localStorage.getItem(STORAGE);if(TIMEFRAMES.includes(saved))timeframe=saved;previous=localStorage.getItem(RANDOM_START)||"";const first=sessionQueue.findIndex(item=>item.symbol!==previous);if(first>0)sessionQueue=[...sessionQueue.slice(first),...sessionQueue.slice(0,first)];else if(first<0&&sessionQueue.length>1)sessionQueue.push(sessionQueue.shift());localStorage.setItem(RANDOM_START,sessionQueue[0]?.symbol||"");}catch{}
@@ -43,65 +43,59 @@ lifecycle.listen(document,"keydown",event=>{if(event.code!=="Space"||event.repea
 const GATE_INSTRUMENTS=INSTRUMENTS.map(item=>Object.freeze({...item,gateContract:GATE_CONTRACTS[item.symbol]}));
 const controllerState=()=>controller?.state||{symbol:"",contract:"",timeframe};
 controller=createGateKlineController({view,instruments:GATE_INSTRUMENTS,isHidden:hidden,onState:state=>{
- if(state.status==="latest-resync-repair-needed"&&backfill)void backfill.requestRepair(state.symbol,state.timeframe).catch(error=>console.warn("[V14 backfill repair request]",error));
-  if(["repair-failed","selection-failed","realtime-gap-repair-failed","realtime-cache-write-failed"].includes(state.status))console.warn("[V14 Gate]",state);
+ if(state.status==="latest-resync-repair-needed"&&backfill)void backfill.requestRepair(state.symbol,state.timeframe).catch(error=>console.warn("[WH backfill repair request]",error));
+  if(["repair-failed","selection-failed","realtime-gap-repair-failed","realtime-cache-write-failed"].includes(state.status))console.warn("[WH Gate TradFi]",state);
 }});
 function selectSymbol(symbol){
  const item=activeUniverse.find(x=>x.symbol===symbol),contract=GATE_CONTRACTS[symbol];
  if(!item||!contract)return Promise.resolve(false);
  drawingTools.setSymbol(symbol);return controller.select(symbol,contract,timeframe);
 }
-const cardWsTickerAt=new Map();
-function publishCardQuote(contract,row,source="ws"){
- const quote=normalizeGateCardTicker({...row,contract}),item=INSTRUMENTS.find(value=>GATE_CONTRACTS[value.symbol]===contract);
+function publishCardQuote(symbol,row){
+ const quote=normalizeGateCardTicker({...row,symbol}),item=INSTRUMENTS.find(value=>value.symbol===symbol);
  if(!item||!quote)return false;
- if(source==="ws")cardWsTickerAt.set(contract,Date.now());
- else if(Date.now()-(cardWsTickerAt.get(contract)||0)<15000)return false;
- if(typeof window.updateQuotes!=="function"){console.error("[V14] window.updateQuotes is unavailable");return false;}
+ if(typeof window.updateQuotes!=="function"){console.error("[WH] window.updateQuotes is unavailable");return false;}
  window.updateQuotes([[item.index,quote.last,quote.open]]);return true;
 }
-const cardQuoteRequests=new Set();
+async function fetchGateForexSymbols(){
+ const response=await fetch("https://api.gateio.ws/api/v4/tradfi/symbols",{cache:"no-store",headers:{Accept:"application/json"}});
+ if(!response.ok)throw new Error("Gate TradFi symbols HTTP "+response.status);
+ const body=await response.json(),rows=body?.data?.list;
+ if(!Array.isArray(rows))throw new Error("Gate TradFi symbols payload invalid");
+ marketState.clear();for(const row of rows)if(row?.symbol)marketState.set(String(row.symbol),row);
+ return rows;
+}
 async function refreshCardQuote(item){
- if(!item||hidden()||cardQuoteRequests.has(item.symbol))return;
- cardQuoteRequests.add(item.symbol);
- try{
-  const response=await fetch("https://api.gateio.ws/api/v4/futures/usdt/tickers",{cache:"no-store",headers:{Accept:"application/json"}});
-  if(!response.ok)throw new Error("Gate ticker HTTP "+response.status);
-  const rows=await response.json();if(!Array.isArray(rows))throw new Error("Gate ticker payload invalid");
-  const contract=GATE_CONTRACTS[item.symbol],row=rows.find(value=>String(value.contract||"")===contract);
-  if(!publishCardQuote(contract,row,"rest"))throw new Error("Gate ticker payload invalid");
- }catch(error){console.warn("[V14 Gate card REST fallback]",item.symbol,String(error))}
- finally{cardQuoteRequests.delete(item.symbol)}
+ if(!item||hidden())return false;
+ const response=await fetch("https://api.gateio.ws/api/v4/tradfi/symbols/"+encodeURIComponent(item.symbol)+"/tickers",{cache:"no-store",headers:{Accept:"application/json"}});
+ if(!response.ok)throw new Error("Gate TradFi ticker HTTP "+response.status);
+ const body=await response.json(),row=body?.data;
+ if(!row||!publishCardQuote(item.symbol,row))throw new Error("Gate TradFi ticker payload invalid: "+item.symbol);
+ return true;
 }
 async function refreshAllCardQuotes(){
  if(hidden())return;
+ await Promise.all(INSTRUMENTS.map(item=>refreshCardQuote(item).catch(error=>console.warn("[WH Gate TradFi ticker]",item.symbol,String(error)))));
+}
+async function pollForexMarket(){
+ if(destroyed||hidden()||marketPollBusy)return;
+ marketPollBusy=true;
  try{
-  const response=await fetch("https://api.gateio.ws/api/v4/futures/usdt/tickers",{cache:"no-store",headers:{Accept:"application/json"}});
-  if(!response.ok)throw new Error("Gate tickers HTTP "+response.status);
-  const rows=await response.json();if(!Array.isArray(rows))throw new Error("Gate tickers payload invalid");
-  const byContract=new Map(rows.map(row=>[String(row.contract||""),row]));
-  for(const item of INSTRUMENTS)publishCardQuote(GATE_CONTRACTS[item.symbol],byContract.get(GATE_CONTRACTS[item.symbol]),"rest");
- }catch(error){console.warn("[V14 Gate card initial REST]",String(error))}
+  const symbols=await fetchGateForexSymbols();
+  const missing=INSTRUMENTS.filter(item=>!marketState.has(item.symbol));
+  if(missing.length)throw new Error("Gate TradFi symbols unavailable: "+missing.map(x=>x.symbol).join(","));
+  await refreshAllCardQuotes();
+  const state=marketState.get(controllerState().symbol);
+  if(controllerReady&&state?.status==="open")await controller.resyncLatest();
+  if(state)console.info("[WH market]",state.symbol,state.status,{openTime:state.open_time,closeTime:state.close_time,nextOpenTime:state.next_open_time});
+ }catch(error){console.warn("[WH Gate REST poll]",String(error));}
+ finally{
+  marketPollBusy=false;
+  if(!destroyed&&!hidden())marketPollTimer=setTimeout(()=>{marketPollTimer=null;void pollForexMarket();},60000);
+ }
 }
-function startMarketSubscriptions(){
- if(subscriptionManager)return;
- subscriptionManager=createGateWebSocketSubscriptions({
-  instruments:GATE_INSTRUMENTS,
-  onCandle:(contract,tf,rows,meta)=>{
-   if(!controllerReady){if(pendingRealtime.length>=500)pendingRealtime.shift();pendingRealtime.push([contract,tf,rows,meta]);return}
-   void controller.ingestRealtime(contract,tf,rows,meta).catch(error=>console.warn("[V14 Gate realtime write]",error));
-  },
-  onTicker:(contract,row)=>publishCardQuote(contract,row),
-  onTickerStale:contract=>{const item=INSTRUMENTS.find(value=>GATE_CONTRACTS[value.symbol]===contract);if(item)void refreshCardQuote(item);},
-  onResync:()=>{if(controllerReady)void controller.resyncLatest().catch(error=>console.warn("[V14 Gate resync]",error));},
-  isHidden:hidden,
-  onState:state=>{
-   if(["websocket-subscribe-failed","websocket-subscribe-ack-timeout","websocket-heartbeat-timeout","websocket-reconnect-scheduled","websocket-ticker-stale"].includes(state.status))console.warn("[V14 Gate WS]",state);
-  }
- });
- if(!hidden())subscriptionManager.start();
- void refreshAllCardQuotes();
-}
+function startForexPolling(){if(destroyed||hidden()||marketPollTimer!==null||marketPollBusy)return;void pollForexMarket();}
+function stopForexPolling(){if(marketPollTimer!==null)clearTimeout(marketPollTimer);marketPollTimer=null;}
 function clearRotationTimers(){if(rotationTimer!==null){clearTimeout(rotationTimer);rotationTimer=null;}if(transitionTimer!==null){clearTimeout(transitionTimer);transitionTimer=null;}}
 function desiredTarget(){return queuedTarget||activeTarget||{symbolIndex:logoIndex,timeframe};}
 async function beginTransition(target){
@@ -174,9 +168,9 @@ function startSymbolRotation(){if(destroyed||hidden())return;sendLogoState();sch
 function stopSymbolRotation(){transitionRun++;clearRotationTimers();transitionActive=false;activeTarget=null;queuedTarget=null;app.classList.remove("is-symbol-transitioning");}
 function initializeCards(){if(typeof window.setCardOrder!=="function")return false;const ok=window.setCardOrder(sessionQueue.map(x=>x.symbol));if(ok){rollingFrame?.classList.add("is-ready");}return ok;}
 if(!initializeCards()&&document.readyState!=="complete")lifecycle.listen(window,"load",initializeCards,{once:true});
-function suspendRuntime(){if(destroyed)return;maintenance?.suspend();subscriptionManager?.suspend();drawingTools.cancelInteractions();interactionLocks.clear();if(interactionResumeTimer!==null){clearTimeout(interactionResumeTimer);interactionResumeTimer=null;}document.documentElement.classList.add("vegas-page-hidden");stopSymbolRotation();}
-async function resumeRuntime(){if(destroyed||hidden()||!universeReady)return;document.documentElement.classList.remove("vegas-page-hidden");if(drawingTools.enabled)setInteractionLock("drawing-tools",true);if(!controllerState().contract)await selectSymbol(sessionQueue[logoIndex].symbol);subscriptionManager?.resume();subscriptionManager?.start();if(maintenance)void maintenance.resume();else void controller.resyncLatest();refreshDrawingLayout();startSymbolRotation();void refreshAllCardQuotes();}
-function teardown(){if(destroyed)return;destroyed=true;drawingTools.destroy();if(interactionResumeTimer!==null)clearTimeout(interactionResumeTimer);interactionLocks.clear();pageLifecycle?.destroy();subscriptionManager?.destroy();maintenance?.destroy();controller?.destroy();stopSymbolRotation();rotationPause.destroy();view.destroy();lifecycle.destroy();}
+function suspendRuntime(){if(destroyed)return;maintenance?.suspend();stopForexPolling();drawingTools.cancelInteractions();interactionLocks.clear();if(interactionResumeTimer!==null){clearTimeout(interactionResumeTimer);interactionResumeTimer=null;}document.documentElement.classList.add("vegas-page-hidden");stopSymbolRotation();}
+async function resumeRuntime(){if(destroyed||hidden()||!universeReady)return;document.documentElement.classList.remove("vegas-page-hidden");if(drawingTools.enabled)setInteractionLock("drawing-tools",true);if(!controllerState().contract)await selectSymbol(sessionQueue[logoIndex].symbol);if(maintenance)void maintenance.resume();else void controller.resyncLatest();refreshDrawingLayout();startSymbolRotation();startForexPolling();}
+function teardown(){if(destroyed)return;destroyed=true;drawingTools.destroy();if(interactionResumeTimer!==null)clearTimeout(interactionResumeTimer);interactionLocks.clear();pageLifecycle?.destroy();stopForexPolling();maintenance?.destroy();controller?.destroy();stopSymbolRotation();rotationPause.destroy();view.destroy();lifecycle.destroy();}
 pageLifecycle=createPageLifecycle({documentRef:document,windowRef:window,onSuspend:suspendRuntime,onResume:resumeRuntime,onPageHideFinal:teardown});
 document.documentElement.classList.toggle("vegas-page-hidden",hidden());
 lifecycle.listen(window,"beforeunload",teardown,{once:true});
@@ -195,41 +189,29 @@ lifecycle.listen(window,"message",event=>{
  if(event.data?.type==="VEGAS_CARD_SELECT"&&typeof event.data.symbol==="string"){const index=sessionQueue.findIndex(item=>item.symbol===event.data.symbol);if(index>=0)transitionToIndex(index);}
 });
 async function boot(){
- startMarketSubscriptions();
  try{
   await controller.initialize();
-  let supported=INSTRUMENTS;
-  try{
-   const response=await fetch("https://api.gateio.ws/api/v4/futures/usdt/contracts",{cache:"no-store",headers:{Accept:"application/json"}});
-   if(!response.ok)throw new Error("Gate contracts HTTP "+response.status);
-   const rows=await response.json();if(!Array.isArray(rows))throw new Error("Gate contracts payload invalid");
-   const available=new Set(rows.map(item=>String(item.name||"")));
-   supported=INSTRUMENTS.filter(item=>available.has(GATE_CONTRACTS[item.symbol]));
-   const unsupported=INSTRUMENTS.filter(item=>!available.has(GATE_CONTRACTS[item.symbol]));
-   if(unsupported.length)console.warn("[V14] Gate unsupported contracts",unsupported.map(x=>GATE_CONTRACTS[x.symbol]));
-   if(!supported.length)throw new Error("Gate returned no configured contracts");
-  }catch(error){console.warn("[V14] Gate contract-list validation unavailable; using configured contracts",String(error));supported=INSTRUMENTS;}
-  activeUniverse=supported.map(item=>Object.freeze({...item,gateContract:GATE_CONTRACTS[item.symbol]}));
-  const selectedIndex=sessionQueue.findIndex(item=>GATE_CONTRACTS[item.symbol]===controllerState().contract&&supported.some(x=>x.symbol===item.symbol));
-  const initial=selectedIndex>=0?selectedIndex:sessionQueue.findIndex(item=>supported.some(x=>x.symbol===item.symbol));
-  if(initial>=0){
-   logoIndex=initial;const item=sessionQueue[initial];
-   if(controllerState().contract!==GATE_CONTRACTS[item.symbol]&&!hidden()){drawingTools.setSymbol(item.symbol);await selectSymbol(item.symbol);}
-  }
-  controllerReady=true;
-  for(const [contract,tf,rows,meta] of pendingRealtime.splice(0))void controller.ingestRealtime(contract,tf,rows,meta).catch(error=>console.warn("[V14 Gate queued realtime write]",error));
-  universeReady=true;
-  backfill=createV14BackfillSystem({controller,instruments:activeUniverse,isHidden:hidden,onState:state=>{if(state.status==="backfill-series-retry")console.warn("[V14 backfill]",state);else if(state.status==="backfill-complete")console.info("[V14 backfill]",state);}});
+  const rows=await fetchGateForexSymbols();
+  const available=new Set(rows.map(row=>String(row.symbol||"")));
+  const unsupported=INSTRUMENTS.filter(item=>!available.has(item.symbol));
+  if(unsupported.length)throw new Error("Gate TradFi does not list configured symbols: "+unsupported.map(x=>x.symbol).join(","));
+  activeUniverse=INSTRUMENTS.map(item=>Object.freeze({...item,gateContract:GATE_CONTRACTS[item.symbol]}));
+  const selectedIndex=sessionQueue.findIndex(item=>item.symbol===controllerState().symbol);
+  const initial=selectedIndex>=0?selectedIndex:0;
+  logoIndex=initial;
+  const item=sessionQueue[initial];
+  if(!hidden()){drawingTools.setSymbol(item.symbol);await selectSymbol(item.symbol);}
+  controllerReady=true;universeReady=true;
+  backfill=createV14BackfillSystem({controller,instruments:activeUniverse,isHidden:hidden,onState:state=>{if(state.status==="backfill-series-retry")console.warn("[WH backfill]",state);else if(state.status==="backfill-complete")console.info("[WH backfill]",state);}});
   maintenance=createV14MaintenanceCoordinator({controller,backfill,isHidden:hidden});
-  if(!hidden())void maintenance.start().catch(error=>console.error("[V14 backfill start]",error));
-  startSymbolRotation();sendLogoState();sendTimeframeState();void refreshAllCardQuotes();
+  if(!hidden())void maintenance.start().catch(error=>console.error("[WH backfill start]",error));
+  startSymbolRotation();sendLogoState();sendTimeframeState();startForexPolling();
  }catch(error){
-  controllerReady=true;universeReady=true;console.error("[V14 Gate boot]",error);
-  for(const [contract,tf,rows,meta] of pendingRealtime.splice(0))void controller.ingestRealtime(contract,tf,rows,meta).catch(()=>{});
+  controllerReady=true;universeReady=true;console.error("[WH Gate TradFi boot]",error);
   if(!hidden())startSymbolRotation();
  }
 }
-window.V14Kline=Object.freeze({
+window.WHKline=Object.freeze({
  select:selectSymbol,setTimeframe:switchTimeframe,
  refresh:()=>controller.resyncLatest(),
  repairSeries:(symbol,tf)=>{const item=GATE_INSTRUMENTS.find(x=>x.symbol===symbol);if(!item||!TIMEFRAMES.includes(tf))return Promise.reject(new TypeError("Unsupported V14 repair target"));return controller.repairSeries(item,tf,{forceHistory:true});},
@@ -239,4 +221,4 @@ window.V14Kline=Object.freeze({
  get backfillState(){return backfill?.state||null;}
 });
 void boot();
-console.info("[VEGAS V14] V14 runtime mounted with Gate data source",INSTRUMENTS.length,"instruments",TIMEFRAMES);
+console.info("[WH] Gate TradFi REST runtime mounted",INSTRUMENTS.length,"instruments",TIMEFRAMES);
