@@ -44,7 +44,7 @@ for(var i=0;i<N;i++){
   /* Logo 启动时一次性预载，避免滚入时解码卡一下 */
   if(logo){ic.alt=name;ic.decoding="async";ic.src="./assets/logos/"+asset.logoGroup+"/"+logo+".svg";}
   else{ic.remove();}
-  e.querySelector(".nm").textContent=name+"USDT";
+  e.querySelector(".nm").textContent=asset.name||name;
   e.style.visibility="hidden";
   els.push(e);pe.push(e.querySelector(".price"));ce.push(e.querySelector(".chg"));
   price[i]=0;open[i]=0;dirty[i]=1;
@@ -53,7 +53,7 @@ for(var i=0;i<N;i++){
 vp.appendChild(frag);
 
 function fmt(v){
-  var d=v>=1000?1:v>=10?2:v>=1?3:v>=.01?4:8,s=v.toFixed(d);
+  var d=5,s=v.toFixed(d);
   if(v>=1000){var p=s.split(".");s=p[0].replace(/\B(?=(\d{3})+(?!\d))/g,",")+"."+p[1]}
   return s;
 }
