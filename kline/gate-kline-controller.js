@@ -17,8 +17,7 @@ const contractOf=instrument=>String(instrument?.gateContract||instrument?.contra
 function align(ms,tf){return Math.floor(Number(ms)/1000)*1000;}
 function normalize(raw){
  let t,o,h,l,c,v,q=0;
- if(Array.isArray(raw)){[t,v,c,h,l,o]=raw;}
- else if(raw&&typeof raw==="object"){t=raw.t??raw.ts??raw.timestamp;o=raw.o??raw.open;h=raw.h??raw.high;l=raw.l??raw.low;c=raw.c??raw.close;v=raw.v??raw.volume;q=raw.sum??raw.turnover??raw.q??0;}
+ if(raw&&typeof raw==="object"&&!Array.isArray(raw)){t=raw.t??raw.ts??raw.timestamp;o=raw.o??raw.open;h=raw.h??raw.high;l=raw.l??raw.low;c=raw.c??raw.close;v=raw.v??raw.volume;q=raw.sum??raw.turnover??raw.q??0;}
  t=Number(t);if(t>1e12)t=Math.floor(t/1000);
  const row={t:Math.trunc(t),o:+o,h:+h,l:+l,c:+c,v:+(v??0),q:+(q??0)};
  if(!Number.isSafeInteger(row.t)||row.t<=0||![row.o,row.h,row.l,row.c,row.v,row.q].every(Number.isFinite)||row.o<=0||row.h<Math.max(row.o,row.c,row.l)||row.l>Math.min(row.o,row.c,row.h))return null;
@@ -50,29 +49,6 @@ function emaArrays(rows,tf,now,symbol=""){
  }
  return {closed,values:out,signature:emaSourceSignature(closed),timestamps:rows.map(row=>row.t)};
 }
-function incrementalEmaArrays(previousRows,rows,tf,now,previousValues,symbol=""){
- const closed=closedRows(rows,tf,now,symbol),lastClosed=closed.at(-1),closedIndex=lastClosed?rows.findIndex(row=>row.t===lastClosed.t):-1;
- if(!Array.isArray(previousRows)||!previousRows.length||!previousValues||closedIndex!==previousRows.length-1||rows.length!==previousRows.length+1)return emaArrays(rows,tf,now,symbol);
- const priorIndex=previousRows.length-2,out={};
- for(const def of EMA_DEFS){
-  const source=previousValues[String(def.period)];
-  if(!Array.isArray(source)||source.length!==previousRows.length)return emaArrays(rows,tf,now,symbol);
-  const values=source.slice();values.length=rows.length;
-  let value=null;
-  if(closed.length>=def.period){
-   if(closed.length===def.period)value=seedEmaValue(closed,def.period);
-   else{
-    const previous=source[priorIndex];
-    if(!Number.isFinite(previous)||previous<=0)return emaArrays(rows,tf,now,symbol);
-    value=advanceEmaValue(lastClosed.c,previous,def.period);
-   }
-  }
-  values[closedIndex]=Number.isFinite(value)&&value>0?value:null;
-  for(let i=closedIndex+1;i<rows.length;i++)values[i]=values[closedIndex];
-  out[String(def.period)]=values;
- }
- return {closed,values:out,signature:emaSourceSignature(closed),timestamps:rows.map(row=>row.t)};
-}
 function integrity(rows,tf,now,symbol=""){
  const missing=gaps(rows,tf),misaligned=aligned(rows,tf),closed=closedRows(rows,tf,now,symbol),last=closed.at(-1)?.t??null,exp=expected(tf,now,rows,symbol),lag=0;
  return {ok:rows.length>0&&missing.length===0&&misaligned===0,gaps:missing,misaligned,latest:last,expected:exp,lag,count:rows.length,closedCount:closed.length};
@@ -80,7 +56,7 @@ function integrity(rows,tf,now,symbol=""){
 export function createGateKlineController({view,instruments,isHidden=()=>false,onState=()=>{}}={}){
  if(!view||!Array.isArray(instruments)||!instruments.length)throw new TypeError("Gate controller requires a K-line view and instrument catalog");
  let dbPromise=null,serverOffset=0,lastServerSyncAt=0,lastServerSyncAttemptAt=0,initialized=false,destroyed=false,selectionToken=0,current={symbol:"",contract:"",timeframe:"4H"},activeRows=[],activeMeta=null,activeVerified=false,activeKey="";
- const repairing=new Map(),lastBySeries=new Map(),emaBuildVersion=new Map(),retryTimers=new Map(),retryAttempts=new Map();
+ const repairing=new Map(),emaBuildVersion=new Map(),retryTimers=new Map(),retryAttempts=new Map();
  const olderHistoryLoads=new Map();
  const hotSeriesCache=new Map(),hotMetaCache=new Map(),HOT_SERIES_LIMIT=8;
  let universeRepairPromise=null,universeRepairAgain=null;
@@ -143,12 +119,6 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const entry=hotEmaCache.get(key);
   if(!entry||entry.timestamps.length!==rows.length||entry.timestamps.some((timestamp,index)=>timestamp!==rows[index].t)||
      entry.signature!==emaSourceSignature(closedRows(rows,tf,now,symbol))){hotEmaCache.delete(key);return null}
-  hotEmaCache.delete(key);hotEmaCache.set(key,entry);return entry.values;
- }
- function getHotEmaForRollover(key,rows,tf,now=Date.now()+serverOffset,symbol=""){
-  const entry=hotEmaCache.get(key);
-  if(!entry||rows.length<2||entry.timestamps.length!==rows.length||entry.timestamps.some((timestamp,index)=>timestamp!==rows[index].t)||
-     entry.signature!==emaSourceSignature(closedRows(rows.slice(0,-1),tf,now,symbol))){hotEmaCache.delete(key);return null}
   hotEmaCache.delete(key);hotEmaCache.set(key,entry);return entry.values;
  }
  function setHotEma(key,rows,values,tf,now=Date.now()+serverOffset,symbol=""){
@@ -236,7 +206,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
    const requestSelectionToken=selectionToken;await refreshServerTimeIfStale();const requestStartedAt=Date.now()+serverOffset;diagnostics.repairs++;
    let rows=await readSeries(key),meta=await readMeta(key);
    const latest=await retry(()=>fetchLatest(contractOf(instrument),tf));
-   rows=merge(rows,latest);if(latest.length){await writeRows(key,latest,"rest-latest",requestStartedAt);rows=await readSeries(key);lastBySeries.set(key,rows.at(-1)?.t??0);}
+   rows=merge(rows,latest);if(latest.length){await writeRows(key,latest,"rest-latest",requestStartedAt);rows=await readSeries(key);}
    if(current.symbol===instrument.symbol&&current.contract===contractOf(instrument)&&current.timeframe===tf){const liveMeta=await readMeta(key),liveCheck=integrity(rows,tf,Date.now()+serverOffset,instrument.symbol);await applyView(rows,liveMeta,Boolean(liveMeta?.historyBoundaryReached&&liveCheck.ok&&isValidHistoryBoundaryProof(liveMeta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:liveMeta.historyBoundaryStatus})),requestSelectionToken,instrument.symbol,contractOf(instrument),tf);}
    let pageCount=0,historyBoundaryProof=meta?.historyBoundaryProof||null,historyBoundaryStatus=meta?.historyBoundaryStatus||null,boundaryCandidate=meta?.historyBoundaryCandidate||null,boundaryPending=false;
    let historyBoundaryReached=meta?.historyBoundaryReached===true&&isValidHistoryBoundaryProof(historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:historyBoundaryStatus})&&!forceHistory;
@@ -278,7 +248,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
     }
    }
    await writeRows(key,rows,"rest-repair",requestStartedAt);
-   rows=await readSeries(key);lastBySeries.set(key,rows.at(-1)?.t??0);
+   rows=await readSeries(key);
    const result=integrity(rows,tf,Date.now()+serverOffset,instrument.symbol);
    const complete=result.ok&&historyBoundaryReached&&isValidHistoryBoundaryProof(historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:historyBoundaryStatus});
    const closed=closedRows(rows,tf,Date.now()+serverOffset,instrument.symbol);
@@ -358,7 +328,6 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const latest=await retry(()=>fetchLatest(contractOf(item),tf));
   if(latest.length)await writeRows(key,latest,"rest-resync-latest",requestStartedAt);
   const rows=await readSeries(key),meta=await readMeta(key);
-  lastBySeries.set(key,rows.at(-1)?.t??0);
   const check=integrity(rows,tf,Date.now()+serverOffset,item.symbol);
   const proofValid=Boolean(meta?.historyBoundaryReached&&isValidHistoryBoundaryProof(meta.historyBoundaryProof,{key,timeframe:tf,oldestTimestamp:rows[0]?.t??null,status:meta.historyBoundaryStatus}));
   if(token===selectionToken&&current.symbol===item.symbol&&current.contract===contractOf(item)&&current.timeframe===tf){
