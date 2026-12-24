@@ -41,7 +41,15 @@ test("Gate Forex calendar applies weekend and published full-market holidays in 
  assert.equal(isGateForexClosedBar(Date.UTC(2026,11,23,22)/1000),false);
  assert.equal(isGateForexClosedBar(Date.UTC(2026,11,26,22)/1000),true);
 });
-test("Gate Forex calendar applies the Gate Europe trading timezone and seasonal DST offset",()=>{\n const summerMonday=Date.UTC(2026,2,29,21)/1000;\n assert.equal(gateForexMarketDate(summerMonday),"2026-03-30");\n const christmasMidnight=Date.UTC(2026,11,24,22)/1000;\n assert.equal(gateForexMarketDate(christmasMidnight),"2026-12-25");\n assert.equal(isGateForexClosedBar(christmasMidnight),true);\n});\ntest("series integrity does not impose crypto UTC+8 alignment on Gate-native timestamps",()=>{
+test("Gate Forex calendar applies the Gate Europe trading timezone and seasonal DST offset",async()=>{
+ const {isGateForexClosedBar,gateForexMarketDate}=await import("../kline/gate-forex-calendar.js");
+ const summerMonday=Date.UTC(2026,2,29,21)/1000;
+ assert.equal(gateForexMarketDate(summerMonday),"2026-03-30");
+ const christmasMidnight=Date.UTC(2026,11,24,22)/1000;
+ assert.equal(gateForexMarketDate(christmasMidnight),"2026-12-25");
+ assert.equal(isGateForexClosedBar(christmasMidnight),true);
+});
+test("series integrity does not impose crypto UTC+8 alignment on Gate-native timestamps",()=>{
  const rows=[{t:1797638400,o:1,h:1.1,l:.9,c:1.05,v:0,q:0}];
  assert.equal(countMisalignedGateCandles(rows,"1D"),0);
  assert.equal(checkGateSeriesIntegrity(rows,"1D",Date.now()).misaligned,0);
