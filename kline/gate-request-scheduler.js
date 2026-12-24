@@ -48,7 +48,7 @@ function retryDelay(error, attempt) {
 
 function withCrossTabSlot(work, seriesKey, signal) {
   const slot = slotCursor++ % concurrency;
-  return withKlineNamedLock("vegas-v14-gate-rest-slot-" + slot, work, { signal });
+  return withKlineNamedLock("vegas-wh-forex-rest-slot-" + slot, work, { signal });
 }
 
 function pump() {
@@ -225,14 +225,15 @@ export function requestGateJSON(url, {
             }
             if (!response.ok) throw new Error("Gate HTTP " + response.status);
             const body = await response.json();
-            if (!Array.isArray(body)) throw new Error("Gate returned non-array candlesticks");
-            return body;
+            const rows = Array.isArray(body) ? body : body?.data?.list;
+            if (!Array.isArray(rows)) throw new Error("Gate TradFi returned invalid K-line list");
+            return { rows, timestamp: Number(body?.timestamp) || null };
           } finally {
             clearTimeout(timer);
             sharedController.signal.removeEventListener("abort", forwardAbort);
           }
         }, seriesKey, sharedController.signal);
-        return { rows: result, requestedAt };
+        return { rows: result.rows, requestedAt, serverTimestamp: result.timestamp };
       } catch (error) {
         lastError = error;
         if (sharedController.signal.aborted) throw abortError(sharedController.signal);
