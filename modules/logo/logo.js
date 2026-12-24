@@ -7,7 +7,7 @@ const ROOT="../../assets/logos/";
 const TIMEFRAME_MS=Object.freeze({"1H":3600000,"4H":14400000,"1D":86400000});
 let intervalMs=TIMEFRAME_MS["4H"];
 const brand=document.getElementById("logo-brand"),image=document.getElementById("logo-image"),label=document.getElementById("logo-symbol"),countdown=document.getElementById("logo-countdown");
-let current="",pending=null,transitioning=false,clockTimer=null,logoRequest=0;
+let current="",pending=null,transitioning=false,clockTimer=null,logoRequest=0,candleStartSeconds=null;
 function apply(symbol){
  const entry=LOGOS[symbol];
  if(!entry){image.hidden=true;image.removeAttribute("src");label.textContent="";current=symbol||"";return;}
@@ -50,7 +50,7 @@ function renderCountdown(){
  const now=Date.now();
  if(!current){countdown.hidden=true;return;}
  // Gate native candle periods close on UTC-aligned interval boundaries.
- const nextClose=(Math.floor(now/intervalMs)+1)*intervalMs;
+ const nextClose=Number.isFinite(candleStartSeconds)&&candleStartSeconds>0?candleStartSeconds*1000+intervalMs:(Math.floor(now/intervalMs)+1)*intervalMs;
  const remainingMinutes=Math.max(0,Math.ceil((nextClose-now)/60000));
  const hours=Math.floor(remainingMinutes/60),minutes=remainingMinutes%60;
  countdown.textContent=[hours,minutes].map(v=>String(v).padStart(2,"0")).join(":");
@@ -71,7 +71,7 @@ function stopClock(){if(clockTimer!==null)window.clearTimeout(clockTimer);clockT
 function setTimeframe(value){
  const next=TIMEFRAME_MS[value];
  if(!next)return;
- intervalMs=next;
+ intervalMs=next;candleStartSeconds=null;
  countdown.setAttribute("aria-label","当前"+value+"K线剩余时间");
  renderCountdown();
 }
@@ -80,6 +80,7 @@ lifecycle.listen(window,"message",event=>{
  const data=event.data;
  if(!data||typeof data!=="object")return;
  if(data.type==="VEGAS_LOGO_SET_SYMBOL"&&typeof data.symbol==="string"&&Object.hasOwn(LOGOS,data.symbol))setSymbol(data.symbol);
+ if(data.type==="VEGAS_LOGO_SET_CANDLE_START"&&Number.isFinite(Number(data.timestamp))){candleStartSeconds=Number(data.timestamp);renderCountdown();}
  if(data.type==="VEGAS_LOGO_SET_TIMEFRAME"&&typeof data.timeframe==="string"&&Object.hasOwn(TIMEFRAME_MS,data.timeframe))setTimeframe(data.timeframe);
 });
 lifecycle.listen(document,"visibilitychange",()=>{
