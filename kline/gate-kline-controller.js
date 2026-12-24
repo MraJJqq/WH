@@ -2,7 +2,7 @@ import { EMA_DEFS, calculateVegasEma, emaSourceSignature, advanceEmaValue, seedE
 import { requestGateJSON } from "./gate-request-scheduler.js";
 import { withKlineSeriesLock } from "./series-coordinator.js";
 import { isValidHistoryBoundaryProof } from "./history-boundary-proof.js";
-import { isGateForexClosedBar } from "./gate-forex-calendar.js";
+import { isGateForexClosedBar, gateForexCalendarState } from "./gate-forex-calendar.js";
 
 const API="https://api.gateio.ws";
 const KLINE_TYPES=Object.freeze({"1H":"1h","4H":"4h","1D":"1d"});
@@ -364,7 +364,7 @@ export function createGateKlineController({view,instruments,isHidden=()=>false,o
   const job=(async()=>{let next=options;do{for(const item of next.instruments||instruments){for(const tf of LABELS){if(destroyed||isHidden())return;if(next.skipActive!==false&&item.symbol===current.symbol&&tf===current.timeframe)continue;try{await repairSeries(item,tf);}catch(error){console.warn("[WH Gate Forex background repair]",item.symbol,tf,error);}await delay(120);}}next=universeRepairAgain;universeRepairAgain=null;}while(next&&!destroyed&&!isHidden());})().finally(()=>{if(universeRepairPromise===job)universeRepairPromise=null;});
   universeRepairPromise=job;return job;
  }
- async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset),meta});}return {source:"Gate TradFi Forex REST",serverOffset,diagnostics,series:entries};}
+ async function exportDiagnostics(){const entries=[];for(const item of instruments)for(const tf of LABELS){const key=seriesKey(contractOf(item),tf),[rows,meta]=await Promise.all([readSeries(key),readMeta(key)]);entries.push({symbol:item.symbol,contract:contractOf(item),timeframe:tf,count:rows.length,integrity:integrity(rows,tf,Date.now()+serverOffset),meta});}return {source:"Gate TradFi Forex REST",serverOffset,calendar:gateForexCalendarState(),diagnostics,series:entries};}
  async function isSeriesComplete(instrument,tf){
   if(!LABELS.includes(tf))return false;
   const key=seriesKey(contractOf(instrument),tf),[meta,count]=await Promise.all([readMeta(key),countSeriesRows(key)]);
