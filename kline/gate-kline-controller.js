@@ -35,7 +35,7 @@ const GATE_FOREX_HOLIDAYS=new Set(["2026-12-25","2027-01-01"]);
 function isGateForexClosedBar(seconds){const day=new Date((Number(seconds)+2*3600)*1000).getUTCDay();return day===0||day===6||GATE_FOREX_HOLIDAYS.has(gateMarketDate(seconds));}
 function gaps(rows,tf){const step=TF[tf],out=[];for(let i=1;i<rows.length;i++){const missing=[];for(let t=rows[i-1].t+step;t<rows[i].t;t+=step)if(!isGateForexClosedBar(t))missing.push(t);if(missing.length)out.push({from:missing[0],to:missing.at(-1),count:missing.length});}return out;}
 function aligned(rows,tf){return 0;}
-function expected(tf,now,rows=[]){return rows.length?closedRows(rows,tf,now).at(-1)?.t??null:Math.floor(Math.floor(now/1000)/TF[tf])*TF[tf];}
+function expected(tf,now,rows=[]){return rows.length?closedRows(rows,tf,now).at(-1)?.t??null:Math.floor(Math.floor(now/1000)/TF[tf])*TF[tf]-TF[tf];}
 function closedRows(rows,tf,now){return rows.filter(row=>row.t+TF[tf]<=now/1000);}
 function emaArrays(rows,tf,now){
  const closed=closedRows(rows,tf,now),calculated=calculateVegasEma(closed),closedByTime=new Map(closed.map((row,index)=>[row.t,index])),out={};
